@@ -82,6 +82,6 @@ jobs:
       with:
         persist-credentials: false
 
-    - uses: andrewaylett/pre-commit-action@d5c5ea6a57a6efe729443971219e19a1e441f10b # v4
+    - uses: andrewaylett/pre-commit-action@1cddacb0aba1ab357021b8348e6e8bf58a9b96a9 # v4
       with:
         extra_args: --all-files --hook-stage pre-merge-commit
