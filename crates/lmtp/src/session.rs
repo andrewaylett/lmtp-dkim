@@ -182,6 +182,7 @@ impl<H: MessageHandler> Session<H> {
     /// See the module-level state diagram.
     #[expect(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "kept async for forward-compat; server calls it with .await"
     )]
     pub async fn handle_command(&mut self, command: Command) -> Result<Reply> {
@@ -383,6 +384,10 @@ mod tests {
     struct NoopHandler;
 
     impl MessageHandler for NoopHandler {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the trait method is async; this test handler has nothing to await"
+        )]
         async fn handle(
             &self,
             envelope: Envelope,

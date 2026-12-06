@@ -144,10 +144,6 @@ impl DkimResolver {
     /// - [`crate::Error::DnsPermError`] for NXDOMAIN or empty `p=` (revoked key).
     /// - [`crate::Error::KeyDecode`] if the record is present but the key bytes are
     ///   malformed.
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await inner.txt_lookup once implemented"
-    )]
     pub async fn lookup(
         &self,
         selector: &str,

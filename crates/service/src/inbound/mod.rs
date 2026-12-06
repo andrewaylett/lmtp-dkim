@@ -54,10 +54,6 @@ use crate::config::Config;
 ///
 /// Binds to the configured listen socket, creates the signing infrastructure,
 /// and serves connections.
-#[expect(
-    clippy::unused_async,
-    reason = "stub: will await server.serve_* once implemented"
-)]
 pub(crate) async fn run(config: Config) -> anyhow::Result<()> {
     let _ = config;
     todo!(
