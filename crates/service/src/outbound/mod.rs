@@ -45,10 +45,6 @@ mod handler;
 use crate::config::Config;
 
 /// Run the outbound LMTP server.
-#[expect(
-    clippy::unused_async,
-    reason = "stub: will await server.serve_* once implemented"
-)]
 pub(crate) async fn run(config: Config) -> anyhow::Result<()> {
     let _ = config;
     todo!(

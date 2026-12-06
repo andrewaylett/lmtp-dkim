@@ -258,6 +258,10 @@ mod tests {
     struct OkHandler;
 
     impl MessageHandler for OkHandler {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the trait method is async; this test handler has nothing to await"
+        )]
         async fn handle(
             &self,
             envelope: Envelope,

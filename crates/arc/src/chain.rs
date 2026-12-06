@@ -105,10 +105,6 @@ impl ChainValidator {
     /// Only structural errors (e.g. missing ARC headers in a set, non-
     /// contiguous instance numbers) are returned as `Err`. Cryptographic
     /// failures produce `ArcChainResult::Fail` inside the `Ok` value.
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await DNS calls once implemented"
-    )]
     pub async fn validate(&self, message: &Message) -> Result<ChainValidationOutput> {
         let _ = message;
         todo!(
@@ -138,10 +134,6 @@ impl ChainValidator {
     /// This is a standard DKIM verification (RFC 8617 §6.1 step 3). It covers
     /// the message as it was first received by the ARC chain.
     #[expect(dead_code, reason = "stub: called by validate() once implemented")]
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await resolver once implemented"
-    )]
     async fn verify_oldest_ams(
         _set: &ArcSet,
         _message: &Message,
@@ -163,10 +155,6 @@ impl ChainValidator {
     /// - All ARC-Seals i=1 through i=N-1 (top-down, NOT the current seal)
     /// - The current ARC-Seal header with `b=` empty
     #[expect(dead_code, reason = "stub: called by validate() once implemented")]
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await resolver once implemented"
-    )]
     async fn verify_seal(
         _seal: &ArcSet,
         _all_sets: &[ArcSet],

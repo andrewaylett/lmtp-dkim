@@ -140,10 +140,6 @@ impl Verifier {
     ///
     /// If the message contains no `DKIM-Signature` headers, returns a
     /// single-element vec containing [`VerificationResult::none()`].
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await DNS resolver once implemented"
-    )]
     pub async fn verify(&self, message: &Message) -> Vec<VerificationResult> {
         let _ = message;
         todo!(

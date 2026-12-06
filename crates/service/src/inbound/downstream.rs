@@ -18,10 +18,6 @@ impl DownstreamClient {
         dead_code,
         reason = "stub: called by MessageHandler::handle once implemented"
     )]
-    #[expect(
-        clippy::unused_async,
-        reason = "stub: will await LMTP connection once implemented"
-    )]
     async fn deliver(
         &self,
         _envelope: &Envelope,
