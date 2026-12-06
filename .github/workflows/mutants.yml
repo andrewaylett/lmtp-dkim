@@ -9,13 +9,19 @@ on:
     - main
   pull_request:
 
+permissions: {}
+
 jobs:
   cargo-mutants:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: github.event_name != 'pull_request'
     steps:
     - name: Check out
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
 
     - name: Set up Rust (stable)
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -33,12 +39,15 @@ jobs:
 
   incremental-mutants:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: github.event_name == 'pull_request'
     steps:
     - name: Check out
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         fetch-depth: 0
+        persist-credentials: false
 
     - name: Set up Rust (stable)
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -49,7 +58,7 @@ jobs:
     - name: Relative diff
       run: |
         git branch -av
-        git diff origin/${{ github.base_ref }}.. | tee git.diff
+        git diff origin/${GITHUB_BASE_REF}.. | tee git.diff
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
     - name: Mutants
       run: |
