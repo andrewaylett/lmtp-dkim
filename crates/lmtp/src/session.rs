@@ -25,6 +25,7 @@
 use crate::{Result, command::Command, response::Reply};
 use email_primitives::address::OwnedReversePath;
 use email_primitives::{EmailAddress, Message};
+use tracing::{error, warn};
 
 use crate::Error;
 use crate::response::ReplyCode;
@@ -110,6 +111,14 @@ pub struct RecipientResult {
     /// Must be a `2xx`, `4xx`, or `5xx` reply. The LMTP client will record
     /// permanent failures (`5xx`) and retry transient failures (`4xx`).
     pub reply: Reply,
+}
+
+impl RecipientResult {
+    /// Record `reply` as the outcome for `recipient`.
+    #[must_use]
+    pub const fn new(recipient: EmailAddress, reply: Reply) -> Self {
+        Self { recipient, reply }
+    }
 }
 
 /// Application-level hook called when a complete message has been received.
@@ -331,8 +340,10 @@ impl<H: MessageHandler> Session<H> {
     ///
     /// # Errors
     ///
-    /// Returns an error if message parsing fails or the handler returns an
-    /// error.
+    /// Returns [`Error::OutOfSequence`] unless a message was expected. If the
+    /// message can't be parsed or the handler fails, that is reported to every
+    /// recipient instead, because dropping the connection would tell the client
+    /// nothing (RFC 2033 §4.2).
     ///
     /// # Dot-unstuffing
     ///
@@ -341,7 +352,7 @@ impl<H: MessageHandler> Session<H> {
     ///
     /// # State transition
     ///
-    /// On success, resets to [`SessionState::Greeted`] so the client can begin
+    /// Resets to [`SessionState::Greeted`] so the client can begin
     /// a new transaction.
     pub async fn receive_data(&mut self, raw: bytes::Bytes) -> Result<Vec<Reply>> {
         let SessionState::Transferring {
@@ -356,19 +367,38 @@ impl<H: MessageHandler> Session<H> {
             ));
         };
 
-        let greeted_domain = client_domain.clone();
-        let message = Message::parse(&raw)?;
+        self.state = SessionState::Greeted {
+            client_domain: client_domain.clone(),
+        };
+        let everyone = |reply| vec![reply; recipients.len()];
+
+        let message = match Message::parse(&raw) {
+            Ok(message) => message,
+            Err(error) => {
+                warn!(%error, "rejecting malformed message");
+                return Ok(everyone(Reply::new(
+                    ReplyCode::TRANSACTION_FAILED,
+                    "5.6.0 Malformed message",
+                )));
+            }
+        };
+        let failure = everyone(Reply::new(
+            ReplyCode::LOCAL_ERROR,
+            "4.3.0 Failed to process message",
+        ));
         let envelope = Envelope {
             client_domain,
             sender,
             recipients,
             mail_params,
         };
-        let results = self.handler.handle(envelope, message).await?;
-        self.state = SessionState::Greeted {
-            client_domain: greeted_domain,
-        };
-        Ok(results.into_iter().map(|r| r.reply).collect())
+        match self.handler.handle(envelope, message).await {
+            Ok(results) => Ok(results.into_iter().map(|r| r.reply).collect()),
+            Err(error) => {
+                error!(%error, "message handler failed");
+                Ok(failure)
+            }
+        }
     }
 }
 
@@ -378,7 +408,7 @@ mod tests {
 
     use super::{Envelope, MessageHandler, RecipientResult, Session};
     use crate::{Command, Error, Reply, ReplyCode, Result};
-    use email_primitives::Message;
+    use email_primitives::{EmailAddress, Message};
 
     #[derive(Clone)]
     struct NoopHandler;
@@ -404,8 +434,70 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct FailingHandler;
+
+    impl MessageHandler for FailingHandler {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the trait method is async; this test handler has nothing to await"
+        )]
+        async fn handle(&self, _: Envelope, _: Message) -> Result<Vec<RecipientResult>> {
+            Err(Error::OutOfSequence("handler failed".into()))
+        }
+    }
+
     fn session() -> Session<NoopHandler> {
         Session::new("mx.example.com", NoopHandler)
+    }
+
+    /// Send `data` to two recipients, then check that the session is still usable.
+    async fn receive<H: MessageHandler>(handler: H, data: &'static [u8]) -> Vec<Reply> {
+        let mut s = Session::new("mx.example.com", handler);
+        for line in [
+            "LHLO client.example.com",
+            "MAIL FROM:<alice@example.com>",
+            "RCPT TO:<bob@example.com>",
+            "RCPT TO:<carol@example.com>",
+            "DATA",
+        ] {
+            let command = Command::parse(line).expect("valid command");
+            s.handle_command(command).await.expect("accepted");
+        }
+        let replies = s
+            .receive_data(Bytes::from_static(data))
+            .await
+            .expect("replies");
+        let next = Command::parse("MAIL FROM:<>").expect("valid command");
+        s.handle_command(next).await.expect("ready for more mail");
+        replies
+    }
+
+    /// RFC 2033 §4.2: every recipient gets a reply even if the handler fails,
+    /// and a transient one so that the client tries again.
+    #[tokio::test]
+    async fn handler_failure_reported_to_everyone() {
+        let replies = receive(FailingHandler, b"Subject: x\r\n\r\n").await;
+        let codes: Vec<_> = replies.iter().map(|r| r.code).collect();
+        assert_eq!(codes, [ReplyCode::LOCAL_ERROR; 2]);
+    }
+
+    /// RFC 2033 §4.2: a message that can't be parsed never will be, so every
+    /// recipient gets a permanent failure.
+    #[tokio::test]
+    async fn malformed_message_reported_to_everyone() {
+        let replies = receive(NoopHandler, b"not a header\r\n\r\n").await;
+        let codes: Vec<_> = replies.iter().map(|r| r.code).collect();
+        assert_eq!(codes, [ReplyCode::TRANSACTION_FAILED; 2]);
+    }
+
+    /// The outcome is recorded against the recipient it was given for.
+    #[test]
+    fn recipient_result() {
+        let bob = EmailAddress::parse("bob@example.com").expect("address");
+        let result = RecipientResult::new(bob.clone(), Reply::ok());
+        assert_eq!(result.recipient, bob);
+        assert_eq!(result.reply.code, ReplyCode::OK);
     }
 
     /// Greeting uses `SERVICE_READY` (220) and includes the hostname.
