@@ -26,14 +26,16 @@
 //! The `d=` domain must be the same as or a parent of the `From:` header
 //! domain (RFC 6376 §6.1.1 step 8).
 
+use base64::Engine as _;
 use email_primitives::address::Domain;
 
-#[expect(
-    unused_imports,
-    reason = "stub: TagList used when parse() is implemented"
-)]
 use crate::tag_list::TagList;
 use crate::{Error, Result};
+
+/// Folding whitespace inserted between lines of a serialised signature.
+const FOLD: &str = "\r\n\t";
+/// Preferred maximum line length, excluding CRLF (RFC 5322 §2.1.1).
+const MAX_LINE: usize = 78;
 
 /// The signing algorithm used in `a=`.
 ///
@@ -151,8 +153,14 @@ impl Canonicalization {
     ///
     /// Returns [`Error::InvalidTag`] if either algorithm name is unknown.
     pub fn parse(s: &str) -> Result<Self> {
-        let _ = s;
-        todo!("split on '/'; parse each half; default body to simple if absent")
+        let (hdr, body) = match s.split_once('/') {
+            Some((h, b)) => (h, b),
+            None => (s, "simple"),
+        };
+        Ok(Self {
+            header: CanonicalizationAlgorithm::parse(hdr)?,
+            body: CanonicalizationAlgorithm::parse(body)?,
+        })
     }
 
     /// Serialise to `<header>/<body>`.
@@ -223,12 +231,66 @@ impl DkimSignature {
     ///
     /// Returns [`Error::MissingTag`] for absent required tags, or
     /// [`Error::InvalidTag`] for malformed values.
-    pub fn parse(_value: &str) -> Result<Self> {
-        todo!(
-            "TagList::parse(value); extract required tags; \
-             base64-decode b and bh; parse algorithm, canonicalization, domain; \
-             return Error::MissingTag for absent required tags"
-        )
+    pub fn parse(value: &str) -> Result<Self> {
+        let tags = TagList::parse(value)?;
+
+        let v = tags.get("v").ok_or(Error::MissingTag("v"))?;
+        if v != "1" {
+            return Err(Error::InvalidTag {
+                tag: "v",
+                reason: format!("expected 1, got {v:?}"),
+            });
+        }
+
+        let algorithm = Algorithm::parse(tags.get("a").ok_or(Error::MissingTag("a"))?)?;
+
+        // RFC 6376 §3.5: b= and bh= are base64; FWS may appear within the value
+        let signature = decode_b64("b", tags.get("b").ok_or(Error::MissingTag("b"))?)?;
+        let body_hash = decode_b64("bh", tags.get("bh").ok_or(Error::MissingTag("bh"))?)?;
+
+        let canonicalization = tags
+            .get("c")
+            .map(Canonicalization::parse)
+            .transpose()?
+            .unwrap_or_default();
+
+        let domain = Domain::parse(tags.get("d").ok_or(Error::MissingTag("d"))?).map_err(|e| {
+            Error::InvalidTag {
+                tag: "d",
+                reason: e.to_string(),
+            }
+        })?;
+
+        let signed_headers: Vec<String> = tags
+            .get("h")
+            .ok_or(Error::MissingTag("h"))?
+            .split(':')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect();
+
+        let auid = tags.get("i").map(str::to_owned);
+
+        let body_length = tags.get("l").map(|s| parse_u64("l", s)).transpose()?;
+
+        let selector = tags.get("s").ok_or(Error::MissingTag("s"))?.to_owned();
+
+        let timestamp = tags.get("t").map(|s| parse_u64("t", s)).transpose()?;
+
+        let expiry = tags.get("x").map(|s| parse_u64("x", s)).transpose()?;
+
+        Ok(Self {
+            algorithm,
+            signature,
+            body_hash,
+            canonicalization,
+            domain,
+            signed_headers,
+            auid,
+            body_length,
+            selector,
+            timestamp,
+            expiry,
+        })
     }
 
     /// Serialise the signature to a tag-value list string suitable for use as
@@ -236,18 +298,235 @@ impl DkimSignature {
     ///
     /// The `b=` tag is included with the actual signature value. Use
     /// [`DkimSignature::to_signing_input`] to obtain the hash input (with `b=`
-    /// empty).
+    /// empty). Tags are emitted in the order: `v`, `a`, `bh`, `c`, `d`, `h`,
+    /// optional tags, `s`, `t`, `x`, then `b` last.
+    ///
+    /// The value is folded to keep lines within 78 characters where possible,
+    /// so that long signatures can't exceed the hard limit of 998 (RFC 5322
+    /// §2.1.1).
     #[must_use]
     pub fn to_tag_list(&self) -> String {
-        todo!("emit all tags in canonical order; base64-encode b and bh; fold long lines")
+        /// Leaves room for the fold and for `b=` on the first line.
+        const CHUNK: usize = 72;
+
+        let mut out = self.to_signing_input();
+        let mut signature = base64::engine::general_purpose::STANDARD.encode(&self.signature);
+        while signature.len() > CHUNK {
+            let rest = signature.split_off(CHUNK);
+            out.push_str(&signature);
+            out.push_str(FOLD);
+            signature = rest;
+        }
+        out.push_str(&signature);
+        out
     }
 
     /// Produce the hash input string for the DKIM-Signature header itself.
     ///
     /// This is the tag-list with `b=` set to empty, as specified in
-    /// RFC 6376 §3.7 step 5.
+    /// RFC 6376 §3.7 step 5. It is an exact prefix of
+    /// [`DkimSignature::to_tag_list`], folding included, as `simple`
+    /// canonicalization hashes the folds too.
     #[must_use]
     pub fn to_signing_input(&self) -> String {
-        todo!("same as to_tag_list but with b= empty")
+        let mut tags = vec![
+            "v=1".to_owned(),
+            format!("a={}", self.algorithm.as_str()),
+            format!(
+                "bh={}",
+                base64::engine::general_purpose::STANDARD.encode(&self.body_hash)
+            ),
+            format!("c={}", self.canonicalization.as_str()),
+            format!("d={}", self.domain),
+            format!("h={}", self.signed_headers.join(":")),
+        ];
+        if let Some(auid) = &self.auid {
+            tags.push(format!("i={auid}"));
+        }
+        if let Some(l) = self.body_length {
+            tags.push(format!("l={l}"));
+        }
+        tags.push(format!("s={}", self.selector));
+        if let Some(t) = self.timestamp {
+            tags.push(format!("t={t}"));
+        }
+        if let Some(x) = self.expiry {
+            tags.push(format!("x={x}"));
+        }
+
+        let mut out = String::new();
+        let mut column = "DKIM-Signature: ".len();
+        for tag in tags {
+            // One more for the separating space, and one for the semicolon.
+            if column + tag.len() + 2 > MAX_LINE {
+                out.push_str(FOLD);
+                column = 1;
+            } else if !out.is_empty() {
+                out.push(' ');
+                column += 1;
+            }
+            out.push_str(&tag);
+            out.push(';');
+            column += tag.len() + 1;
+        }
+        out.push_str(FOLD);
+        out.push_str("b=");
+        out
+    }
+}
+
+fn decode_b64(tag: &'static str, value: &str) -> Result<Vec<u8>> {
+    let stripped: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(stripped)
+        .map_err(|e| Error::InvalidTag {
+            tag,
+            reason: e.to_string(),
+        })
+}
+
+fn parse_u64(tag: &'static str, value: &str) -> Result<u64> {
+    value.parse::<u64>().map_err(|e| Error::InvalidTag {
+        tag,
+        reason: e.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Algorithm, Canonicalization, CanonicalizationAlgorithm, DkimSignature};
+    use crate::Error;
+    use email_primitives::{Domain, HeaderValue};
+
+    const MINIMAL: &str =
+        "v=1; a=rsa-sha256; b=dGVzdA==; bh=dGVzdA==; d=example.com; h=from; s=default";
+
+    /// RFC 6376 §3.5: `c=` parses both header and body algorithms.
+    #[test]
+    fn canonicalization_parse_both() {
+        let c = Canonicalization::parse("relaxed/simple").expect("valid");
+        assert_eq!(c.header, CanonicalizationAlgorithm::Relaxed);
+        assert_eq!(c.body, CanonicalizationAlgorithm::Simple);
+    }
+
+    /// RFC 6376 §3.5: body algorithm defaults to `simple` when absent from `c=`.
+    #[test]
+    fn canonicalization_parse_body_default() {
+        let c = Canonicalization::parse("relaxed").expect("valid");
+        assert_eq!(c.header, CanonicalizationAlgorithm::Relaxed);
+        assert_eq!(c.body, CanonicalizationAlgorithm::Simple);
+    }
+
+    /// Unknown canonicalization algorithm returns an error.
+    #[test]
+    fn canonicalization_parse_unknown() {
+        Canonicalization::parse("bogus/simple").expect_err("unknown algorithm");
+    }
+
+    /// RFC 6376 §3.5: parse a minimal valid DKIM-Signature header value.
+    #[test]
+    fn dkim_sig_parse_minimal() {
+        let sig = DkimSignature::parse(MINIMAL).expect("valid");
+        assert_eq!(sig.algorithm, Algorithm::RsaSha256);
+        assert_eq!(sig.domain.as_str(), "example.com");
+        assert_eq!(sig.selector, "default");
+        assert_eq!(sig.signed_headers, vec!["from"]);
+        assert_eq!(sig.signature, b"test");
+        assert_eq!(sig.body_hash, b"test");
+    }
+
+    /// RFC 6376 §3.5: missing required tag returns `MissingTag`.
+    #[test]
+    fn dkim_sig_parse_missing_required() {
+        let err =
+            DkimSignature::parse("v=1; a=rsa-sha256; b=dGVzdA==; bh=dGVzdA==; h=from; s=default")
+                .expect_err("missing d=");
+        assert!(matches!(err, Error::MissingTag("d")));
+    }
+
+    /// `v=` must be exactly `"1"` per RFC 6376 §3.5.
+    #[test]
+    fn dkim_sig_parse_bad_version() {
+        let input = "v=2; a=rsa-sha256; b=dGVzdA==; bh=dGVzdA==; d=example.com; h=from; s=s";
+        let err = DkimSignature::parse(input).expect_err("bad version");
+        assert!(matches!(err, Error::InvalidTag { tag: "v", .. }));
+    }
+
+    /// Invalid base64 in `b=` returns `InvalidTag`.
+    #[test]
+    fn dkim_sig_parse_bad_base64() {
+        let input = "v=1; a=rsa-sha256; b=!!!; bh=dGVzdA==; d=example.com; h=from; s=s";
+        let err = DkimSignature::parse(input).expect_err("bad base64");
+        assert!(matches!(err, Error::InvalidTag { tag: "b", .. }));
+    }
+
+    /// Serialise then re-parse: key fields survive the round-trip.
+    #[test]
+    fn dkim_sig_round_trip() {
+        let sig = DkimSignature::parse(MINIMAL).expect("parse");
+        let wire = sig.to_tag_list();
+        let sig2 = DkimSignature::parse(&wire).expect("re-parse");
+        assert_eq!(sig2.algorithm, sig.algorithm);
+        assert_eq!(sig2.domain.as_str(), sig.domain.as_str());
+        assert_eq!(sig2.selector, sig.selector);
+        assert_eq!(sig2.signature, sig.signature);
+        assert_eq!(sig2.body_hash, sig.body_hash);
+    }
+
+    /// RFC 6376 §3.7 step 5: the signing input is the serialised header with the
+    /// `b=` value removed and nothing else changed.
+    #[test]
+    fn dkim_sig_to_signing_input() {
+        let sig = DkimSignature::parse(MINIMAL).expect("parse");
+        let input = sig.to_signing_input();
+        assert!(input.ends_with("b="), "expected b= empty, got: {input:?}");
+        assert_eq!(sig.to_tag_list(), format!("{input}dGVzdA=="));
+    }
+
+    /// RFC 5322 §2.1.1: a 4096-bit RSA signature is folded into short lines, and
+    /// survives being parsed again.
+    #[test]
+    fn dkim_sig_folded() {
+        let mut sig = DkimSignature::parse(MINIMAL).expect("parse");
+        sig.signature = vec![0x5a; 512];
+        sig.body_hash = vec![0xa5; 32];
+        sig.auid = Some("@mail.example.com".to_owned());
+        sig.timestamp = Some(1_528_637_909);
+        sig.expiry = Some(1_528_637_910);
+
+        let wire = format!("DKIM-Signature: {}", sig.to_tag_list());
+        for line in wire.split("\r\n") {
+            assert!(line.len() <= 78, "line too long: {line:?}");
+        }
+
+        let value = wire.strip_prefix("DKIM-Signature:").expect("prefix");
+        let value = HeaderValue::new(value).expect("valid folding");
+        let parsed = DkimSignature::parse(&value.unfold()).expect("re-parse");
+        assert_eq!(parsed.signature, sig.signature);
+        assert_eq!(parsed.body_hash, sig.body_hash);
+        assert_eq!(parsed.auid, sig.auid);
+        assert_eq!(parsed.timestamp, sig.timestamp);
+        assert_eq!(parsed.expiry, sig.expiry);
+    }
+
+    /// RFC 5322 §2.1.1: tags share a line up to exactly 78 characters.
+    #[test]
+    fn dkim_sig_fold_position() {
+        let mut sig = DkimSignature::parse(MINIMAL).expect("parse");
+        sig.signature = vec![0; 54];
+        // With "DKIM-Signature: " in front, the first line is 78 characters.
+        sig.domain = Domain::parse("abcdefg.co").expect("domain");
+        let one_line = "v=1; a=rsa-sha256; bh=dGVzdA==; c=simple/simple;";
+        let b = "A".repeat(72);
+        assert_eq!(
+            sig.to_tag_list(),
+            format!("{one_line} d=abcdefg.co;\r\n\th=from; s=default;\r\n\tb={b}")
+        );
+
+        sig.domain = Domain::parse("abcdefgh.co").expect("domain");
+        assert_eq!(
+            sig.to_tag_list(),
+            format!("{one_line}\r\n\td=abcdefgh.co; h=from; s=default;\r\n\tb={b}")
+        );
     }
 }
