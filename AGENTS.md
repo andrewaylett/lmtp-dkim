@@ -211,12 +211,12 @@ The pre-commit configuration runs:
 - Standard file checks (trailing whitespace, YAML/TOML validity, etc.)
 - `cargo fmt` — formatting (fails if code is not formatted)
 - `cargo clippy` — linting (run via a Docker container with pinned Rust)
-- `actionlint` — GitHub Actions workflow linting
 - `check-github-workflows` and `check-renovate` — JSON schema validation
 - `renovate-config-validator --strict` — Renovate config validation
 - `editorconfig-checker` — EditorConfig compliance
 
-Run `pre-commit run --all-files` to check everything locally.
+Run `pre-commit run --all-files` to check everything locally. GitHub Actions
+workflows are linted by `arbitre`, in a CI job of its own rather than a hook.
 
 ## Dependency update policy
 
