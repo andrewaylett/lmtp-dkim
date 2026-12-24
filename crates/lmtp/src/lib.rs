@@ -1,4 +1,4 @@
-//! Async LMTP server implementation.
+//! Async LMTP server implementation, and a client for passing mail on.
 //!
 //! # LMTP vs SMTP
 //!
@@ -58,6 +58,7 @@
 //!
 //! # Module layout
 //!
+//! - [`client`]  – LMTP and SMTP client for the next hop.
 //! - [`codec`]   – tokio [`LinesCodec`][tokio_util::codec::LinesCodec]-based
 //!   framing for LMTP lines and the DATA body.
 //! - [`command`] – parsed representations of client commands.
@@ -65,6 +66,7 @@
 //! - [`session`] – session state machine.
 //! - [`server`]  – TCP/Unix-socket listener that spawns sessions.
 
+pub mod client;
 pub mod codec;
 pub mod command;
 pub mod response;
@@ -95,6 +97,10 @@ pub enum Error {
     /// For example, `DATA` before any `RCPT TO` has been accepted.
     #[error("command out of sequence: {0}")]
     OutOfSequence(String),
+
+    /// A server refused to start a session with our client.
+    #[error("session refused by server: {}", .0.code)]
+    Rejected(Reply),
 
     /// The underlying email-primitives library reported an error.
     #[error("email primitive error: {0}")]
