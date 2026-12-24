@@ -17,11 +17,34 @@ pub(crate) struct ServerSettings {
     pub max_message_size: usize,
 }
 
+impl ServerSettings {
+    /// The configured hostname, or else the system's.
+    pub(crate) fn hostname(&self) -> String {
+        self.hostname
+            .clone()
+            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned())
+    }
+}
+
 impl Default for ServerSettings {
     fn default() -> Self {
         Self {
             hostname: None,
             max_message_size: default_max_message_size(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ServerSettings;
+
+    /// The system's hostname is only used if none is configured.
+    #[test]
+    fn hostname() {
+        let mut settings = ServerSettings::default();
+        assert_ne!(settings.hostname(), "");
+        settings.hostname = Some("mx.example.com".to_owned());
+        assert_eq!(settings.hostname(), "mx.example.com");
     }
 }

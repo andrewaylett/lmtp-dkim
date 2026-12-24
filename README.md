@@ -106,6 +106,9 @@ selector = "dkim2024"
 key_file = "/etc/lmtp-dkim/dkim-ed25519.pem"
 ```
 
+A TCP downstream is taken to be an SMTP server. Add `protocol = "lmtp"` to the
+`[downstream]` section if it speaks LMTP. Unix sockets are always LMTP.
+
 ### Key format
 
 Private keys must be PKCS#8 PEM files. Ed25519 is recommended for new

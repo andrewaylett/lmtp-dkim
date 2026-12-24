@@ -1,4 +1,4 @@
-use crate::inbound::downstream::DownstreamClient;
+use crate::downstream::DownstreamClient;
 use email_primitives::Message;
 use lmtp::session::{Envelope, MessageHandler, RecipientResult};
 use std::sync::Arc as StdArc;
