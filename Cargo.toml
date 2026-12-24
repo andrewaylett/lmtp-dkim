@@ -53,9 +53,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 serde = { version = "1", features = ["derive"] }
 toml  = "1"
 clap  = { version = "4", features = ["derive", "env"] }
+gethostname = "1"
 
 # Error propagation in binaries (not for libraries)
 anyhow = "1"
+
+# Tests
+tempfile = "3"
 
 [workspace.lints.rust]
 dead_code       = "deny"

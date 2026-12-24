@@ -48,10 +48,10 @@ mod server_settings;
 use std::path::{Path, PathBuf};
 
 use arc::ArcConfig;
-use dkim_signing::DkimSigningConfig;
-use downstream::DownstreamConfig;
+pub(crate) use dkim_signing::DkimSigningConfig;
+pub(crate) use downstream::DownstreamConfig;
 use serde::{Deserialize, Serialize};
-use server_settings::ServerSettings;
+pub(crate) use server_settings::ServerSettings;
 
 /// Top-level configuration.
 #[derive(Debug, Clone, Deserialize, Serialize)]

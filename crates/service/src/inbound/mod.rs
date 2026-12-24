@@ -45,7 +45,6 @@
 //! client if adding ARC is required; otherwise the message is forwarded as-is
 //! with a warning log.
 
-mod downstream;
 mod handler;
 
 use crate::config::Config;

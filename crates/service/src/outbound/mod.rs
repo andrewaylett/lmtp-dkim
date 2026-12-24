@@ -23,8 +23,9 @@
 //! # Domain selection
 //!
 //! The signing domain is derived from the `From:` header. If the message has
-//! multiple `From:` values (unusual), the last (innermost) one is used. If
-//! no matching [`crate::config::DkimSigningConfig`] exists for the domain,
+//! multiple `From:` headers (unusual), the last (innermost) one is used. If
+//! that has several addresses, it is the first one with a matching
+//! configuration. If no matching [`crate::config::DkimSigningConfig`] exists for the domain,
 //! the message is forwarded unsigned and a warning is emitted.
 //!
 //! # Key management
@@ -39,19 +40,16 @@
 //! be served by a single instance. Each incoming message is signed with the
 //! key corresponding to its `From:` domain.
 
-mod downstream;
 mod handler;
 
 use crate::config::Config;
+use crate::downstream::DownstreamClient;
+use crate::listener::serve;
+use handler::OutboundHandler;
 
 /// Run the outbound LMTP server.
 pub(crate) async fn run(config: Config) -> anyhow::Result<()> {
-    let _ = config;
-    todo!(
-        "1. load DKIM private keys for each config.dkim entry; \
-         2. build OutboundHandler with domain-to-signer map; \
-         3. configure lmtp::ServerConfig; \
-         4. bind listener per config.listen; \
-         5. Server::new(server_config, handler).serve_*(listener).await"
-    )
+    let downstream = DownstreamClient::new(config.downstream, config.server.hostname());
+    let handler = OutboundHandler::new(config.dkim, downstream)?;
+    serve(&config.listen, &config.server, handler).await
 }
