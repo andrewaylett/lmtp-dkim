@@ -80,10 +80,10 @@ impl std::fmt::Display for Domain {
     }
 }
 
-impl TryFrom<&str> for Domain {
-    type Error = Error;
+impl std::str::FromStr for Domain {
+    type Err = Error;
 
-    fn try_from(s: &str) -> crate::Result<Self> {
+    fn from_str(s: &str) -> crate::Result<Self> {
         Self::parse(s)
     }
 }
