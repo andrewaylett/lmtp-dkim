@@ -197,7 +197,7 @@ fn validate_label(label: &str) -> std::result::Result<(), ()> {
         return Err(());
     }
     let bytes = label.as_bytes();
-    if bytes.iter().all_quoted(
+    if bytes.iter().all_matching(
         |&first| first.is_ascii_alphanumeric(),
         |&inner| inner.is_ascii_alphanumeric() || *inner == b'-',
         |&last| last.is_ascii_alphanumeric(),
@@ -342,6 +342,15 @@ mod rfc5321_domain {
     fn single_label() {
         let d = Domain::parse("localhost").expect("single-label domain");
         assert_eq!(d.as_str(), "localhost");
+    }
+
+    /// RFC 1035 §2.3.1: a label may be a single letter or digit (e.g. `x.com`).
+    #[test]
+    fn single_character_label() {
+        for domain in ["x.com", "3.example.com"] {
+            Domain::parse(domain).expect("single-character label is valid");
+        }
+        Domain::parse("-.example.com").expect_err("a lone hyphen is not");
     }
 
     /// RFC 1123 §2.1: label must be ≤ 63 chars.
