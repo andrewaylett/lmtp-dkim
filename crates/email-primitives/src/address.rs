@@ -29,6 +29,7 @@
 //! Conversion from Unicode to Punycode is outside the scope of this crate.
 
 pub(crate) mod domain;
+mod list;
 pub(crate) mod local_part;
 pub(crate) mod owned_reverse_path;
 pub(crate) mod reverse_path;
@@ -90,6 +91,18 @@ impl EmailAddress {
             .map_err(|e| Error::InvalidAddress(input.to_owned(), Some(Box::new(e))))?;
 
         Ok(Self { local, domain })
+    }
+
+    /// Parse every address in the value of a header such as `From:` or `To:`.
+    ///
+    /// Accepts an `address-list` (RFC 5322 section 3.4). Display names, group
+    /// names and comments are discarded. The value may be folded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidAddress`] if any part of the list is malformed.
+    pub fn parse_list(value: &str) -> Result<Vec<Self>> {
+        list::parse(value)
     }
 
     /// The local part (the portion to the left of `@`).
