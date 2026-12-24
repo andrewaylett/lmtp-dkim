@@ -150,8 +150,9 @@ pre-commit:
 pre-commit install
 ```
 
-All hooks (Rust formatting, Clippy, YAML formatting, actionlint, etc.) will
-run automatically on `git commit` and `git push`. CI enforces the same checks.
+All hooks (Rust formatting, Clippy, YAML formatting, etc.) will run
+automatically on `git commit` and `git push`. CI enforces the same checks, and
+also lints the workflows with `arbitre`.
 
 ## Relevant RFCs
 
