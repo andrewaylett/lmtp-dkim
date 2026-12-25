@@ -16,7 +16,8 @@ Internet MTA  ──LMTP──▶  lmtp-dkim  ──LMTP──▶  mailstore / n
                               │
                               ├─ verify all DKIM-Signature headers (RFC 6376)
                               ├─ validate existing ARC chain (RFC 8617)
-                              ├─ collect the MTA's SPF and DMARC results
+                              ├─ check SPF for the original client (RFC 7208)
+                              ├─ collect the MTA's own results, such as DMARC
                               ├─ add Authentication-Results header (RFC 8601)
                               └─ ARC-seal: prepend AAR + AMS + AS headers
 ```
@@ -27,10 +28,13 @@ ARC ([RFC 8617]) lets each intermediary sign a record of the authentication
 state it observed, so that your mailstore can still reason about the original
 sender's reputation.
 
-SPF needs the address of the client that sent the message, which LMTP doesn't
-convey, so it's up to the MTA to check that and DMARC. It should record the
-results in an `Authentication-Results` header. They are copied to the header
-that this service adds, which replaces the MTA's.
+SPF needs the address of the client that sent the message to the MTA. Postfix
+provides it with its [XFORWARD] command. If the address is missing, SPF isn't
+checked.
+
+DMARC isn't checked either. If the MTA does so, it should record the result in
+an `Authentication-Results` header. Its results are copied to the header that
+this service adds, which replaces the MTA's.
 
 ### Outbound mode — DKIM-sign
 
@@ -66,6 +70,7 @@ service
   │    │    └── email-primitives
   │    └── email-primitives
   ├── dkim
+  ├── spf
   ├── lmtp
   │    └── email-primitives
   └── email-primitives
@@ -94,6 +99,16 @@ key_file    = "/etc/lmtp-dkim/arc-ed25519.pem"
 authserv_id = "mx.example.com"
 ```
 
+For SPF, Postfix has to be told to pass on the client's address. Do so in
+`main.cf`, or with `-o` for the transport that delivers to this service:
+
+```
+lmtp_send_xforward_command = yes
+```
+
+Whatever can connect to this service can claim to be passing on any address, so
+only the MTA should be able to.
+
 The MTA's results are used only if they have the same `authserv_id`. If it goes
 by another name, list that in `trusted_authserv_ids`. Either way, the MTA must
 delete any header with a trusted name that was there when the message arrived,
@@ -102,7 +117,11 @@ or anyone could forge one. OpenDKIM does so with `RemoveARAll yes`.
 Failed checks are recorded, but never stop a message from being delivered. It's
 for the next hop to decide what to do about them.
 
-DKIM and ARC keys are looked up with the system's DNS configuration. To use
+If the next hop is amavisd, give it a name of its own by setting
+`$myauthservid`. The default is its hostname, and it deletes any
+`Authentication-Results` header with the same name as its own.
+
+DKIM and ARC keys and SPF policies are looked up with the system's DNS configuration. To use
 another server, set `dns_server = "127.0.0.1:53"` in the `[server]` section.
 
 ### Outbound example
@@ -215,6 +234,7 @@ also lints the workflows with `arbitre`.
 | [RFC 5321] | Simple Mail Transfer Protocol                                                        |
 | [RFC 5322] | Internet Message Format                                                              |
 | [RFC 6376] | DomainKeys Identified Mail (DKIM) Signatures                                         |
+| [RFC 7208] | Sender Policy Framework (SPF)                                                        |
 | [RFC 8301] | Cryptographic Algorithm and Key Usage Update to DomainKeys Identified Mail           |
 | [RFC 8463] | A New Cryptographic Signature Method for DomainKeys Identified Mail (DKIM) — Ed25519 |
 | [RFC 8601] | Message Header Field for Indicating Message Authentication Status                    |
@@ -226,8 +246,10 @@ also lints the workflows with `arbitre`.
 [rfc 5321]: https://www.rfc-editor.org/rfc/rfc5321
 [rfc 5322]: https://www.rfc-editor.org/rfc/rfc5322
 [rfc 6376]: https://www.rfc-editor.org/rfc/rfc6376
+[rfc 7208]: https://www.rfc-editor.org/rfc/rfc7208
 [rfc 8301]: https://www.rfc-editor.org/rfc/rfc8301
 [rfc 8463]: https://www.rfc-editor.org/rfc/rfc8463
 [rfc 8601]: https://www.rfc-editor.org/rfc/rfc8601
 [rfc 8617]: https://www.rfc-editor.org/rfc/rfc8617
 [smtpd_proxy_readme]: https://www.postfix.org/SMTPD_PROXY_README.html
+[xforward]: https://www.postfix.org/XFORWARD_README.html

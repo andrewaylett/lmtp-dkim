@@ -21,6 +21,7 @@ email-primitives = { path = "crates/email-primitives" }
 lmtp              = { path = "crates/lmtp" }
 dkim              = { path = "crates/dkim" }
 arc               = { path = "crates/arc" }
+spf               = { path = "crates/spf" }
 
 # Async runtime (tokio 1.x is the de-facto standard async runtime)
 tokio        = { version = "1", features = ["full"] }

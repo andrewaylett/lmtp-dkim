@@ -19,6 +19,9 @@ const KEY: &str = "-----BEGIN PRIVATE KEY-----\n\
 /// What a relay says when it is about to receive a message for two recipients.
 pub(crate) const ACCEPT: &str = "220 Hi\r\n250 relay\r\n250 OK\r\n250 OK\r\n250 OK\r\n354 Go\r\n";
 
+/// The usual start of a transaction.
+pub(crate) const MAIL: &str = "MAIL FROM:<alice@example.com>";
+
 /// The service, which is stopped when this is dropped.
 pub(crate) struct Service {
     pub(crate) child: Child,
@@ -34,11 +37,13 @@ impl Service {
     }
 
     /// Send a message to two recipients, returning the reply for each.
-    pub(crate) fn send(&self, message: &str) -> Vec<String> {
+    ///
+    /// The transaction starts with `commands`, which should end with `MAIL`.
+    pub(crate) fn send(&self, commands: &str, message: &str) -> Vec<String> {
         let mut stream = connect(&self.dir.path().join("in.sock"));
         write!(
             stream,
-            "LHLO client\r\nMAIL FROM:<alice@example.com>\r\n\
+            "LHLO client\r\n{commands}\r\n\
              RCPT TO:<bob@example.org>\r\nRCPT TO:<carol@example.org>\r\n\
              DATA\r\n{message}\r\n.\r\nQUIT\r\n"
         )

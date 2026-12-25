@@ -16,6 +16,24 @@ impl LocalPart {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// What this stands for, without any quoting (RFC 5321 section 4.1.2).
+    #[must_use]
+    pub fn unquoted(&self) -> String {
+        let Some(quoted) = self.0.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return self.0.clone();
+        };
+        let mut chars = quoted.chars();
+        let mut unquoted = String::new();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                unquoted.extend(chars.next());
+            } else {
+                unquoted.push(c);
+            }
+        }
+        unquoted
+    }
 }
 
 impl std::fmt::Display for LocalPart {
@@ -31,5 +49,24 @@ pub(crate) fn parse_local_part(s: &str) -> Option<LocalPart> {
     match result {
         Ok(matched) if input.is_empty() && matched == s => Some(LocalPart(s.to_owned())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_local_part;
+
+    /// RFC 5321 §4.1.2: quotes and the backslashes in quoted pairs aren't part
+    /// of the name.
+    #[test]
+    fn unquoted() {
+        for (local_part, expected) in [
+            ("alice", "alice"),
+            ("\"alice\"", "alice"),
+            ("\"a\\\"b\\\\ c\"", "a\"b\\ c"),
+        ] {
+            let parsed = parse_local_part(local_part).expect("valid local part");
+            assert_eq!(parsed.unquoted(), expected);
+        }
     }
 }

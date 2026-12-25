@@ -22,7 +22,7 @@ pub(crate) struct ArcConfig {
     pub authserv_id: String,
 
     /// Identifiers of servers whose `Authentication-Results` we pass on, for
-    /// checks other than DKIM and ARC.
+    /// checks that we don't make ourselves.
     ///
     /// They must delete any such headers that were there when the message
     /// arrived, or anyone could forge them. Defaults to `authserv_id`.

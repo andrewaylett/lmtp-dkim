@@ -4,19 +4,27 @@
 //!
 //! 1. Verify the DKIM signatures.
 //! 2. Validate the ARC chain, if there is one.
-//! 3. Collect the results of any other checks made by the MTA that sent us the
-//!    message, such as SPF and DMARC, and delete its `Authentication-Results`.
-//! 4. Add our own `Authentication-Results`, with the results of all the above.
-//! 5. Add an ARC set, unless the chain can't have any more.
-//! 6. Forward the message downstream, and pass back its reply for each
+//! 3. Check SPF for the client that sent the message to our MTA.
+//! 4. Collect the results of any other checks that the MTA made, such as DMARC,
+//!    and delete its `Authentication-Results`.
+//! 5. Add our own `Authentication-Results`, with the results of all the above.
+//! 6. Add an ARC set, unless the chain can't have any more.
+//! 7. Forward the message downstream, and pass back its reply for each
 //!    recipient.
 //!
-//! # SPF and DMARC
+//! # SPF
 //!
 //! SPF depends on the address of the client that sent the message to our MTA,
-//! which LMTP doesn't tell us, and DMARC depends on SPF. So it's for the MTA to
-//! check those. Its results are only believed if they carry a trusted
-//! `authserv-id` (RFC 8601 §5).
+//! which it can tell us with `XFORWARD` (see [`lmtp::xforward`]). The addresses
+//! in `MAIL FROM` and `HELO` both get a result.
+//!
+//! Without the client's address there's nothing to check, so there's no result
+//! of our own. A result from the MTA is passed on instead if there is one.
+//!
+//! # Results from the MTA
+//!
+//! These are only believed if they carry a trusted `authserv-id` (RFC 8601 §5).
+//! We don't check DMARC, so they're the only source of results for that.
 //!
 //! # Error handling
 //!

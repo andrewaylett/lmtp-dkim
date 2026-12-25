@@ -50,6 +50,18 @@ impl Path {
     pub fn address(&self) -> Option<EmailAddress> {
         EmailAddress::parse(&self.0).ok()
     }
+
+    /// The local part and domain, unless this is a path without a domain. They
+    /// aren't necessarily valid.
+    #[must_use]
+    pub fn mailbox(&self) -> Option<(&str, &str)> {
+        // RFC 5321 §4.1.1.3: a source route is ignored.
+        let mailbox = match self.0.split_once(':') {
+            Some((route, mailbox)) if route.starts_with('@') => mailbox,
+            _ => &self.0,
+        };
+        mailbox.rsplit_once('@')
+    }
 }
 
 impl fmt::Display for Path {
@@ -128,6 +140,24 @@ mod tests {
             "\"a b\"@example.com",
         ] {
             assert_eq!(Path::parse(input), None, "{input:?}");
+        }
+    }
+
+    /// An address doesn't have to be valid to have a domain.
+    #[test]
+    fn mailbox() {
+        for (path, expected) in [
+            ("<>", None),
+            ("<postmaster>", None),
+            ("<a..b@foo_bar.example>", Some(("a..b", "foo_bar.example"))),
+            ("<\"a@b\"@example.com>", Some(("\"a@b\"", "example.com"))),
+            (
+                "<@r.example,@s.example:a@example.com>",
+                Some(("a", "example.com")),
+            ),
+            ("<a:b@example.com>", Some(("a:b", "example.com"))),
+        ] {
+            assert_eq!(Path::parse(path).expect(path).0.mailbox(), expected);
         }
     }
 

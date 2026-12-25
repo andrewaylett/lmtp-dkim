@@ -15,6 +15,7 @@ email-primitives   = { workspace = true }
 lmtp               = { workspace = true }
 dkim               = { workspace = true }
 arc                = { workspace = true }
+spf                = { workspace = true }
 bytes              = { workspace = true }
 thiserror          = { workspace = true }
 tokio              = { workspace = true }
