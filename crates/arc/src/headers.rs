@@ -1,11 +1,9 @@
-//! Typed representations of ARC header fields.
-//!
-//! ARC introduces three new header field types (RFC 8617 §4):
+//! The ARC header fields (RFC 8617 §4.1).
 //!
 //! # ARC-Authentication-Results (AAR)
 //!
-//! Records the authentication results this APF observed. Format is the same
-//! as RFC 8601 `Authentication-Results`, with an added `i=` instance tag:
+//! The contents of an `Authentication-Results` header field, preceded by an
+//! instance number:
 //!
 //! ```text
 //! ARC-Authentication-Results: i=1; mx.example.org;
@@ -15,68 +13,59 @@
 //!
 //! # ARC-Message-Signature (AMS)
 //!
-//! A DKIM-like signature over the message as received at this hop. It uses
-//! the same tag-value syntax as `DKIM-Signature` with an additional `i=` tag.
-//! The `h=` list MUST include the AAR header for this hop.
+//! A signature of the message as this hop sent it. It is the same as a
+//! `DKIM-Signature`, except that there is no `v=`, and that `i=` is the instance
+//! number. ARC header fields must not be listed in `h=`.
 //!
 //! ```text
 //! ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed;
-//!     d=example.com; s=selector; h=arc-authentication-results:from:to;
-//!     bh=...; b=...
+//!     d=example.com; s=selector; h=from:to; bh=...; b=...
 //! ```
 //!
 //! # ARC-Seal (AS)
 //!
-//! Signs the entire ARC chain (all ARC headers from all previous instances
-//! plus the new AAR and AMS). Unlike the AMS, the Seal does NOT sign the
-//! non-ARC message content; its `h=` is fixed and implicit (RFC 8617 §5.1.1).
-//!
-//! The `cv=` tag records the chain validity before this hop added its seal.
+//! Signs the ARC header fields and nothing else. Which ones is fixed, so there
+//! is no `h=`. The `cv=` tag has the status of the chain before this hop.
 //!
 //! ```text
 //! ARC-Seal: i=1; a=rsa-sha256; cv=none; d=example.com; s=selector;
 //!     t=1234567890; b=...
 //! ```
 
-use email_primitives::{Domain, MethodResult};
+use dkim::signature::decode_base64;
+use dkim::tag_list::TagList;
+use dkim::{Algorithm, Error, Result};
+use email_primitives::{Domain, Header};
 
-use crate::chain::ArcChainResult;
-use crate::{Error, Result};
-
-/// The `cv=` tag value in an ARC-Seal, recording the chain state before
-/// this hop's seal was added.
-///
-/// RFC 8617 §5.1.1: a Participating Forwarder that observes `cv=fail` SHOULD
-/// still add its own ARC set (to preserve the chain history) but must set
-/// `cv=fail` in its own Seal.
+/// Chain Validation Status (RFC 8617 §4.4), as in the `cv=` tag.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChainValidation {
-    /// `cv=none` – no ARC headers were present before this hop; this is the
-    /// first seal in the chain.
+pub enum ChainStatus {
+    /// There was no chain.
     None,
-    /// `cv=pass` – the prior chain validated successfully.
+    /// The chain was valid.
     Pass,
-    /// `cv=fail` – the prior chain failed to validate.
+    /// The chain was not valid.
     Fail,
 }
 
-impl ChainValidation {
-    /// Parse the `cv=` tag value.
+impl ChainStatus {
+    /// Parse the value of a `cv=` tag.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::HeaderParse`] for unknown `cv=` values.
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "none" => Ok(Self::None),
-            "pass" => Ok(Self::Pass),
-            "fail" => Ok(Self::Fail),
-            other => Err(Error::HeaderParse(format!("unknown cv= value: {other:?}"))),
-        }
+    /// Returns [`Error::InvalidTag`] for unknown values.
+    pub fn parse(value: &str) -> Result<Self> {
+        [Self::None, Self::Pass, Self::Fail]
+            .into_iter()
+            .find(|status| status.as_str().eq_ignore_ascii_case(value))
+            .ok_or_else(|| Error::InvalidTag {
+                tag: "cv",
+                reason: format!("unknown status: {value:?}"),
+            })
     }
 
-    /// The wire representation.
+    /// The wire representation, also used in `Authentication-Results`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -87,157 +76,77 @@ impl ChainValidation {
     }
 }
 
-impl From<ArcChainResult> for ChainValidation {
-    fn from(r: ArcChainResult) -> Self {
-        match r {
-            ArcChainResult::None => Self::None,
-            ArcChainResult::Pass => Self::Pass,
-            ArcChainResult::Fail => Self::Fail,
-        }
-    }
-}
-
-/// A parsed `ARC-Authentication-Results` header.
-#[non_exhaustive]
-#[derive(Debug, Clone)]
-pub struct AuthenticationResults {
-    /// `i=` – instance number.
-    pub instance: u32,
-    /// The authentication service identifier (hostname of this APF).
-    pub authserv_id: String,
-    /// The individual authentication method results.
-    pub results: Vec<MethodResult>,
-}
-
-impl AuthenticationResults {
-    /// Parse from the header field value (after the colon).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::HeaderParse`] if the value is malformed.
-    pub fn parse(_value: &str) -> Result<Self> {
-        todo!(
-            "parse 'i=<n>;' prefix; then authserv-id; \
-             then semicolon-separated method=result pairs per RFC 8601 §2.2"
-        )
-    }
-
-    /// Serialise to a header value string (without the `ARC-Authentication-Results:` prefix).
-    #[must_use]
-    pub fn to_header_value(&self) -> String {
-        todo!("i=<n>; <authserv-id>; <results joined by '; '>")
-    }
-}
-
-/// A parsed `ARC-Message-Signature` header.
-///
-/// Shares the same tag-value format as `DKIM-Signature` plus `i=`.
-/// The signing and verification logic is delegated to the `dkim` crate.
-#[non_exhaustive]
-#[derive(Debug, Clone)]
-pub struct ArcMessageSignature {
-    /// `i=` – instance number.
-    pub instance: u32,
-    /// The embedded DKIM-Signature fields (algorithm, body hash, etc.).
-    ///
-    /// Parsed using [`dkim::signature::DkimSignature`].
-    pub inner: dkim::DkimSignature,
-}
-
-impl ArcMessageSignature {
-    /// Parse from the header field value.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::HeaderParse`] if `i=` is missing or invalid, or if
-    /// the embedded DKIM-Signature is malformed.
-    pub fn parse(_value: &str) -> Result<Self> {
-        todo!(
-            "extract 'i=<n>;' prefix; pass remainder to DkimSignature::parse; \
-             return Error::HeaderParse if i is missing or invalid"
-        )
-    }
-
-    /// Serialise to a header value string.
-    #[must_use]
-    pub fn to_header_value(&self) -> String {
-        todo!("'i=<n>; ' + inner.to_tag_list()")
-    }
-}
-
-/// A parsed `ARC-Seal` header.
+/// A parsed `ARC-Seal`, other than its instance number and timestamp.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ArcSeal {
-    /// `i=` – instance number.
-    pub instance: u32,
     /// `a=` – signing algorithm.
-    pub algorithm: dkim::Algorithm,
-    /// `cv=` – chain validity before this seal.
-    pub chain_validation: ChainValidation,
+    pub algorithm: Algorithm,
+    /// `cv=` – status of the chain before this seal.
+    pub chain_status: ChainStatus,
     /// `d=` – signing domain.
     pub domain: Domain,
     /// `s=` – selector.
     pub selector: String,
-    /// `t=` – signature timestamp.
-    pub timestamp: Option<u64>,
-    /// `b=` – signature bytes (decoded from base64).
+    /// `b=` – signature.
     pub signature: Vec<u8>,
 }
 
 impl ArcSeal {
-    /// Parse from the header field value.
+    /// Parse the value of the header field, once unfolded.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::HeaderParse`] if required tags are absent or malformed.
-    pub fn parse(_value: &str) -> Result<Self> {
-        todo!(
-            "TagList::parse; extract i, a, cv, d, s, t, b; \
-             base64-decode b; validate required tags"
-        )
-    }
-
-    /// Serialise to a header value string (with the actual signature).
-    #[must_use]
-    pub fn to_header_value(&self) -> String {
-        todo!("emit all tags in canonical order; base64-encode b; fold long lines")
-    }
-
-    /// Serialise with `b=` empty, for use as signing input.
-    #[must_use]
-    pub fn to_signing_input(&self) -> String {
-        todo!("same as to_header_value but with b= empty")
+    /// Returns an error if a required tag is missing or malformed, or if there
+    /// is an `h=` tag, which isn't allowed (RFC 8617 §4.1.3).
+    pub fn parse(value: &str) -> Result<Self> {
+        let tags = TagList::parse(value)?;
+        let get = |tag| tags.get(tag).ok_or(Error::MissingTag(tag));
+        if tags.get("h").is_some() {
+            return Err(Error::InvalidTag {
+                tag: "h",
+                reason: "not allowed in a seal".to_owned(),
+            });
+        }
+        Ok(Self {
+            algorithm: Algorithm::parse(get("a")?)?,
+            chain_status: ChainStatus::parse(get("cv")?)?,
+            domain: Domain::parse(get("d")?)?,
+            selector: get("s")?.to_owned(),
+            signature: decode_base64("b", get("b")?)?,
+        })
     }
 }
 
-/// A complete ARC set: the three headers for one instance number.
-///
-/// A well-formed message with ARC has one [`ArcSet`] per instance number,
-/// with contiguous instance numbers starting at 1.
-#[non_exhaustive]
-#[derive(Debug, Clone)]
+/// The three header fields added by one hop, as they were received.
+#[expect(clippy::exhaustive_structs, reason = "exhaustive by RFC")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArcSet {
-    /// The instance number (1-based).
-    pub instance: u32,
-    /// The `ARC-Authentication-Results` for this hop.
-    pub auth_results: AuthenticationResults,
-    /// The `ARC-Message-Signature` for this hop.
-    pub message_signature: ArcMessageSignature,
-    /// The `ARC-Seal` for this hop.
-    pub seal: ArcSeal,
+    /// `ARC-Authentication-Results`
+    pub auth_results: Header,
+    /// `ARC-Message-Signature`
+    pub message_signature: Header,
+    /// `ARC-Seal`
+    pub seal: Header,
 }
 
-impl ArcSet {
-    /// Validate that all three headers have the same `i=` value.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::HeaderParse`] if the instance numbers are inconsistent.
-    pub fn validate_instance_consistency(&self) -> Result<()> {
-        todo!(
-            "check self.auth_results.instance == self.message_signature.instance \
-             == self.seal.instance == self.instance"
-        )
+/// The instance number of any of the ARC header fields. They all have it as a
+/// tag, though the rest of `ARC-Authentication-Results` isn't a tag list.
+pub(crate) fn instance(header: &Header) -> Option<u32> {
+    let value = header.value.unfold();
+    let tags = if is_named(header, "ARC-Authentication-Results") {
+        TagList::parse(value.split(';').next()?)
+    } else {
+        TagList::parse(&value)
+    };
+    let tags = tags.ok()?;
+    let number = tags.get("i")?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    number.parse().ok()
+}
+
+pub(crate) fn is_named(header: &Header, name: &str) -> bool {
+    header.name.as_str().eq_ignore_ascii_case(name)
 }

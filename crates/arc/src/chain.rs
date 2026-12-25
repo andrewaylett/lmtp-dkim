@@ -1,170 +1,235 @@
-//! ARC chain validation (RFC 8617 §6).
+//! ARC chain validation (RFC 8617 §5.2).
 //!
-//! # Algorithm
+//! 1. Collect the ARC sets. If there are none, the status is `none`.
+//! 2. If the newest seal says that the chain has failed, it still has.
+//! 3. Check that there is one of each header field for each instance from 1 up
+//!    to at most 50, and that each seal says that the chain was valid at the time,
+//!    or that there wasn't one in the case of the first.
+//! 4. Verify the newest `ARC-Message-Signature`. The older ones may well have
+//!    been broken by changes made since then.
+//! 5. Verify every seal.
 //!
-//! Given a message with ARC headers:
+//! Any error means that the chain has failed, even if it might be a temporary
+//! one (§5.2.1).
 //!
-//! 1. **Collect** all ARC-Seal (AS), ARC-Message-Signature (AMS), and
-//!    ARC-Authentication-Results (AAR) headers.
-//!
-//! 2. **Group** them into [`ArcSet`]s by instance number.
-//!
-//! 3. **Check structure**: instance numbers must be contiguous integers
-//!    starting at 1; each instance must have exactly one of each header type;
-//!    the highest instance's ARC-Seal must have `cv=none` iff `i=1`.
-//!
-//! 4. **Verify the oldest AMS** (`i=1`): this is a DKIM signature over the
-//!    original message body and selected headers. If it fails, the chain fails.
-//!
-//! 5. **Verify each ARC-Seal** in ascending order of `i`. The hash input for
-//!    AS with instance `i` covers all AAR and AMS headers from i=1..N, all
-//!    AS headers from i=1..N-1 (bottom-up), plus the current AS with `b=`
-//!    empty. See RFC 8617 §5.1.1.
-//!
-//! 6. **Report** the result: `none` if there are no ARC headers; `pass` if
-//!    all verifications succeeded; `fail` if any verification failed.
-//!
-//! # Chain result in Authentication-Results
-//!
-//! Per RFC 8617 §7.1, the ARC chain result is recorded as:
-//! ```text
-//! arc=pass header.oldest-pass=1
-//! ```
+//! The optional step of finding out how many of the older message signatures are
+//! still valid (`oldest-pass`) isn't implemented.
 
-use email_primitives::Message;
+use dkim::canonicalize::canonicalize_header;
+use dkim::dns::DkimResolver;
+use dkim::signature::CanonicalizationAlgorithm::Relaxed;
+use dkim::signature::without_signature;
+use dkim::tag_list::TagList;
+use dkim::{DkimSignature, Verifier};
+use email_primitives::{Header, HeaderValue, Message, MethodResult};
 
-use crate::Result;
-use crate::headers::ArcSet;
+use crate::headers::{ArcSeal, ArcSet, ChainStatus, instance, is_named};
+use crate::{Error, MAX_INSTANCE, Result};
 
-/// The result of validating an ARC chain.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArcChainResult {
-    /// No ARC headers were present.
-    None,
-    /// All seals and the oldest AMS verified successfully.
-    Pass,
-    /// At least one seal failed, or the oldest AMS failed.
-    Fail,
-}
-
-impl ArcChainResult {
-    /// The `arc=<result>` string for an `Authentication-Results` header.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Pass => "pass",
-            Self::Fail => "fail",
-        }
-    }
-}
-
-/// The output of a successful chain validation.
+/// The outcome of validating the chain on a message.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
-pub struct ChainValidationOutput {
-    /// The overall chain result.
-    pub result: ArcChainResult,
+pub struct ChainValidation {
+    /// Whether there is a chain, and if it's valid.
+    pub status: ChainStatus,
 
-    /// The instance number of the oldest ARC-Seal that contributed to `pass`.
-    ///
-    /// Set to `None` if the result is not `pass`. Used in the
-    /// `header.oldest-pass` property of the `Authentication-Results` header
-    /// (RFC 8617 §7.1).
-    pub oldest_pass: Option<u32>,
+    /// Why the chain isn't valid.
+    pub reason: Option<String>,
 
-    /// The parsed ARC Sets, sorted by instance number ascending.
+    /// The sets that make up a valid chain, oldest first. Empty for any other
+    /// status.
     pub sets: Vec<ArcSet>,
+
+    /// The instance number for the next set, or `None` if there can't be one.
+    /// That's either because there are 50 already, or because the chain had
+    /// failed when the last one was added (RFC 8617 §5.1).
+    pub next_instance: Option<u32>,
+}
+
+impl ChainValidation {
+    /// Convert for inclusion in an `Authentication-Results` header (RFC 8617
+    /// §10.1).
+    #[must_use]
+    pub fn to_method_result(&self) -> MethodResult {
+        let mut result = MethodResult::new("arc", self.status.as_str());
+        result.reason.clone_from(&self.reason);
+        result
+    }
 }
 
 /// Validates the ARC chain of a received message.
 pub struct ChainValidator {
-    /// DNS resolver for fetching ARC signing keys.
-    ///
-    /// ARC uses the same DNS key publication mechanism as DKIM
-    /// (`<selector>._domainkey.<domain>` TXT records).
-    #[expect(dead_code, reason = "stub: used by validate() once implemented")]
-    resolver: dkim::dns::DkimResolver,
+    /// ARC keys are published in the same way as DKIM's.
+    verifier: Verifier,
 }
 
 impl ChainValidator {
     /// Construct a validator with the provided DNS resolver.
     #[must_use]
-    pub const fn new(resolver: dkim::dns::DkimResolver) -> Self {
-        Self { resolver }
+    pub const fn new(resolver: DkimResolver) -> Self {
+        Self {
+            verifier: Verifier::new(resolver),
+        }
     }
 
     /// Validate the ARC chain in `message`.
-    ///
-    /// Returns a [`ChainValidationOutput`] describing the result and the
-    /// parsed ARC sets.
-    ///
-    /// # Errors
-    ///
-    /// Only structural errors (e.g. missing ARC headers in a set, non-
-    /// contiguous instance numbers) are returned as `Err`. Cryptographic
-    /// failures produce `ArcChainResult::Fail` inside the `Ok` value.
-    pub async fn validate(&self, message: &Message) -> Result<ChainValidationOutput> {
-        let _ = message;
-        todo!(
-            "1. collect_arc_sets(message); \
-             2. check_structure(&sets); \
-             3. verify_oldest_ams(&sets[0], message, &self.resolver); \
-             4. for set in &sets: verify_seal(set, &sets, message, &self.resolver); \
-             5. compute oldest_pass; \
-             6. return ChainValidationOutput"
-        )
+    pub async fn validate(&self, message: &Message) -> ChainValidation {
+        let newest = message
+            .headers
+            .iter()
+            .filter(|header| {
+                is_named(header, "ARC-Authentication-Results")
+                    || is_named(header, "ARC-Message-Signature")
+                    || is_named(header, "ARC-Seal")
+            })
+            .filter_map(instance)
+            .max()
+            .unwrap_or(0);
+        let had_failed = message
+            .headers
+            .iter()
+            .filter(|header| is_named(header, "ARC-Seal") && instance(header) == Some(newest))
+            .filter_map(|header| ArcSeal::parse(&header.value.unfold()).ok())
+            .any(|seal| seal.chain_status == ChainStatus::Fail);
+        let next_instance = (newest < MAX_INSTANCE && !had_failed).then(|| newest + 1);
+
+        let (status, reason, sets) = match self.check(message, had_failed).await {
+            Ok(sets) if sets.is_empty() => (ChainStatus::None, None, sets),
+            Ok(sets) => (ChainStatus::Pass, None, sets),
+            Err(error) => (ChainStatus::Fail, Some(error.to_string()), Vec::new()),
+        };
+        ChainValidation {
+            status,
+            reason,
+            sets,
+            next_instance,
+        }
     }
 
-    /// Collect all ARC headers from a message and group them into [`ArcSet`]s.
-    ///
-    /// Returns sets sorted by ascending instance number.
-    #[expect(dead_code, reason = "stub: called by validate() once implemented")]
-    fn collect_arc_sets(_message: &Message) -> Result<Vec<ArcSet>> {
-        todo!(
-            "scan headers for ARC-Seal, ARC-Message-Signature, ARC-Authentication-Results; \
-             parse instance from each; group by instance; \
-             return Err if any instance is missing a required header"
-        )
+    async fn check(&self, message: &Message, had_failed: bool) -> Result<Vec<ArcSet>> {
+        if had_failed {
+            return Err(Error::Structure("failed at an earlier hop".to_owned()));
+        }
+        let sets = collect(message)?;
+        let mut seals = Vec::new();
+        for (instance, set) in (1..).zip(&sets) {
+            let seal = ArcSeal::parse(&set.seal.value.unfold())
+                .map_err(|source| Error::Seal { instance, source })?;
+            let expected = if instance == 1 {
+                ChainStatus::None
+            } else {
+                ChainStatus::Pass
+            };
+            if seal.chain_status != expected {
+                return Err(Error::Structure(format!(
+                    "seal {instance} has cv={}, expected {}",
+                    seal.chain_status.as_str(),
+                    expected.as_str()
+                )));
+            }
+            seals.push((instance, set, seal));
+        }
+
+        if let Some(&(instance, newest, _)) = seals.last() {
+            self.verify_message_signature(&newest.message_signature, message)
+                .await
+                .map_err(|source| Error::MessageSignature { instance, source })?;
+        }
+
+        // RFC 8617 §5.1.1: each seal covers all of the sets before it, and the
+        // rest of its own.
+        let mut sealed = Vec::new();
+        for (instance, set, seal) in seals {
+            sealed.extend(canonicalize_header(&set.auth_results, Relaxed));
+            sealed.extend(canonicalize_header(&set.message_signature, Relaxed));
+            self.verify_seal(&seal, &set.seal, &sealed)
+                .await
+                .map_err(|source| Error::Seal { instance, source })?;
+            sealed.extend(canonicalize_header(&set.seal, Relaxed));
+        }
+        Ok(sets)
     }
 
-    /// Verify the ARC-Message-Signature at instance 1.
-    ///
-    /// This is a standard DKIM verification (RFC 8617 §6.1 step 3). It covers
-    /// the message as it was first received by the ARC chain.
-    #[expect(dead_code, reason = "stub: called by validate() once implemented")]
-    async fn verify_oldest_ams(
-        _set: &ArcSet,
-        _message: &Message,
-        _resolver: &dkim::dns::DkimResolver,
-    ) -> Result<bool> {
-        todo!(
-            "extract ARC-Message-Signature i=1; \
-             treat inner DkimSignature as a DKIM verification; \
-             use dkim::Verifier logic; \
-             return Ok(true) on pass, Ok(false) on fail"
-        )
+    async fn verify_message_signature(
+        &self,
+        header: &Header,
+        message: &Message,
+    ) -> dkim::Result<()> {
+        let tags = TagList::parse(&header.value.unfold())?;
+        let mut signature = DkimSignature::from_tags(&tags)?;
+        // The instance number, not an identity.
+        signature.auid = None;
+        self.verifier
+            .verify_signature(&signature, header, message)
+            .await
     }
 
-    /// Verify an individual ARC-Seal.
-    ///
-    /// The hash input for AS[i] covers, in order (RFC 8617 §5.1.1):
-    /// - All ARC-Authentication-Results headers i=1 through i=N (top-down)
-    /// - All ARC-Message-Signatures i=1 through i=N (top-down)
-    /// - All ARC-Seals i=1 through i=N-1 (top-down, NOT the current seal)
-    /// - The current ARC-Seal header with `b=` empty
-    #[expect(dead_code, reason = "stub: called by validate() once implemented")]
+    /// Verify a seal, given the canonical form of the header fields before it.
     async fn verify_seal(
-        _seal: &ArcSet,
-        _all_sets: &[ArcSet],
-        _resolver: &dkim::dns::DkimResolver,
-    ) -> Result<bool> {
-        todo!(
-            "build hash input from ARC headers per RFC 8617 §5.1.1; \
-             fetch public key from DNS; \
-             verify seal.seal.signature against hash input; \
-             return Ok(true/false)"
-        )
+        &self,
+        seal: &ArcSeal,
+        header: &Header,
+        sealed: &[u8],
+    ) -> dkim::Result<()> {
+        let record = self
+            .verifier
+            .resolver()
+            .lookup(&seal.selector, &seal.domain)
+            .await?;
+        record.check_algorithm(seal.algorithm)?;
+        let key = record.into_public_key()?;
+
+        let unsigned = Header::new(
+            header.name.clone(),
+            HeaderValue::new(without_signature(header.value.as_str()))?,
+        );
+        let last = canonicalize_header(&unsigned, Relaxed);
+        let mut data = sealed.to_vec();
+        // As for DKIM, this one goes without its trailing CRLF.
+        data.extend_from_slice(last.strip_suffix(b"\r\n").unwrap_or(&last));
+        key.verify(&data, &seal.signature)
     }
+}
+
+/// Collect the ARC sets, oldest first, which may be anywhere in the message.
+fn collect(message: &Message) -> Result<Vec<ArcSet>> {
+    let auth_results = collect_named(message, "ARC-Authentication-Results")?;
+    let message_signatures = collect_named(message, "ARC-Message-Signature")?;
+    let seals = collect_named(message, "ARC-Seal")?;
+    if auth_results.len() != seals.len() || message_signatures.len() != seals.len() {
+        return Err(Error::Structure("incomplete set".to_owned()));
+    }
+    Ok(auth_results
+        .into_iter()
+        .zip(message_signatures)
+        .zip(seals)
+        .map(|((auth_results, message_signature), seal)| ArcSet {
+            auth_results,
+            message_signature,
+            seal,
+        })
+        .collect())
+}
+
+/// Collect the header fields of one type, in order of instance.
+fn collect_named(message: &Message, name: &str) -> Result<Vec<Header>> {
+    let mut found = Vec::new();
+    for header in message.headers.iter() {
+        if is_named(header, name) {
+            let instance = instance(header)
+                .ok_or_else(|| Error::Structure(format!("{name} has no valid instance number")))?;
+            found.push((instance, header.clone()));
+        }
+    }
+    found.sort_by_key(|(instance, _)| *instance);
+    if !found
+        .iter()
+        .map(|(instance, _)| *instance)
+        .eq((1..=MAX_INSTANCE).take(found.len()))
+    {
+        return Err(Error::Structure(format!(
+            "instances of {name} aren't numbered from 1 up to at most {MAX_INSTANCE}"
+        )));
+    }
+    Ok(found.into_iter().map(|(_, header)| header).collect())
 }
