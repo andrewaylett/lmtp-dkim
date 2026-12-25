@@ -19,7 +19,7 @@
 //!   `String` (the line, without the CRLF).
 //!
 //! - [`DataCodec`]: accumulates bytes until `\r\n.\r\n`, applies dot-
-//!   unstuffing, and returns the complete message body as [`Bytes`].
+//!   unstuffing, and returns the complete message as [`Data`].
 //!
 //! The [`crate::server`] and [`crate::session`] layers are responsible for
 //! swapping the active codec at the appropriate point in the conversation.
@@ -49,6 +49,11 @@ pub const MAX_COMMAND_LINE: usize = 2048;
 pub const MAX_DATA_LINE: usize = 1000;
 /// Maximum total message size we will accept (configurable via [`crate::ServerConfig`]).
 pub const DEFAULT_MAX_MESSAGE_SIZE: usize = 50 * 1024 * 1024; // 50 MiB
+
+/// Marks the end of the message (RFC 5321 §4.1.1.4).
+const TERMINATOR: &[u8] = b"\r\n.\r\n";
+/// The most of [`TERMINATOR`] that can have arrived without being complete.
+const PARTIAL_TERMINATOR: usize = 4;
 
 /// Decodes CRLF-terminated command/reply lines.
 ///
@@ -143,22 +148,42 @@ impl Encoder<Reply> for CommandCodec {
     }
 }
 
+/// What a client sent after `DATA`.
+#[expect(clippy::exhaustive_enums, reason = "callers must handle every outcome")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Data {
+    /// The whole message, with dot-stuffing removed.
+    Message(Bytes),
+    /// The message was over the size limit, and has been discarded.
+    TooLarge,
+}
+
 /// Decodes a SMTP/LMTP `DATA` body terminated by `\\r\\n.\\r\\n`.
 ///
 /// Applies dot-unstuffing: if a line begins with `..`, the leading `.` is
-/// stripped. Returns the complete unstuffed body as [`Bytes`] once the
-/// terminator is seen.
+/// stripped. Returns the outcome as [`Data`] once the terminator is seen.
+///
+/// A message that is too large isn't an error, because the client won't look for
+/// a reply until it has sent all of it (RFC 1870 §6.3).
 #[derive(Debug)]
 pub struct DataCodec {
-    /// Maximum total body size before returning an error.
+    /// Maximum total body size, before dot-unstuffing.
     max_size: usize,
+    /// How much of the buffer is known not to contain the terminator.
+    searched: usize,
+    /// Whether the message has exceeded `max_size`, and is being discarded.
+    too_large: bool,
 }
 
 impl DataCodec {
     /// Construct a [`DataCodec`] with a configurable maximum message size.
     #[must_use]
     pub const fn new(max_size: usize) -> Self {
-        Self { max_size }
+        Self {
+            max_size,
+            searched: 0,
+            too_large: false,
+        }
     }
 }
 
@@ -171,34 +196,39 @@ impl Encoder<Bytes> for DataCodec {
 }
 
 impl Decoder for DataCodec {
-    type Item = Bytes;
+    type Item = Data;
     type Error = Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>> {
-        if src.len() > self.max_size {
-            return Err(Error::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "message too large",
-            )));
-        }
-
         // The end-of-data terminator is <CRLF>.<CRLF> (RFC 5321 §4.5.2).
         // Two cases:
         //   a) `.\r\n` at the very start — empty body.
         //   b) `\r\n.\r\n` anywhere — the \r\n before the dot belongs to the body.
-        let (body_end, consumed_end) = if src.starts_with(b".\r\n") {
-            (0, 3)
-        } else if let Some(pos) = find_bytes(src, b"\r\n.\r\n") {
-            (pos + 2, pos + 5)
+        let body_end = if !self.too_large && src.starts_with(b".\r\n") {
+            0
+        } else if let Some(pos) = find_bytes(&src[self.searched..], TERMINATOR) {
+            self.searched + pos + 2
         } else {
+            // The start of the terminator may already be here.
+            self.searched = src.len().saturating_sub(PARTIAL_TERMINATOR);
+            // If so, the line ending is all of it that belongs to the message.
+            self.too_large |= self.searched + 2 > self.max_size;
+            if self.too_large {
+                src.advance(self.searched);
+                self.searched = 0;
+            }
             return Ok(None);
         };
 
-        let raw_body = src[..body_end].to_vec();
-        src.advance(consumed_end);
-
-        let unstuffed = dot_unstuff(&raw_body);
-        Ok(Some(Bytes::from(unstuffed)))
+        let body = src.split_to(body_end);
+        src.advance(3);
+        let too_large = self.too_large || body.len() > self.max_size;
+        *self = Self::new(self.max_size);
+        Ok(Some(if too_large {
+            Data::TooLarge
+        } else {
+            Data::Message(Bytes::from(dot_unstuff(&body)))
+        }))
     }
 }
 
@@ -232,10 +262,10 @@ fn dot_unstuff(body: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
     use tokio_util::codec::{Decoder, Encoder};
 
-    use super::{CommandCodec, DataCodec, MAX_COMMAND_LINE};
+    use super::{CommandCodec, Data, DataCodec, MAX_COMMAND_LINE};
 
     // ── CommandCodec ─────────────────────────────────────────────────────────
 
@@ -292,70 +322,101 @@ mod tests {
 
     // ── DataCodec ────────────────────────────────────────────────────────────
 
-    /// Empty body: client sends `.\r\n` immediately after DATA.
-    #[test]
-    fn data_decode_empty_body() {
-        let mut codec = DataCodec::new(1024);
-        let mut buf = BytesMut::from(".\r\n");
-        let body = codec
-            .decode(&mut buf)
-            .expect("decode ok")
-            .expect("body present");
-        assert!(body.is_empty());
-        assert!(buf.is_empty());
+    /// Decode `chunks` as they arrive, returning the outcome and what is left.
+    fn decode_data(max_size: usize, chunks: &[&[u8]]) -> (Option<Data>, BytesMut) {
+        let mut codec = DataCodec::new(max_size);
+        let mut buf = BytesMut::new();
+        for chunk in chunks {
+            buf.extend_from_slice(chunk);
+            if let Some(data) = codec.decode(&mut buf).expect("decode ok") {
+                return (Some(data), buf);
+            }
+        }
+        (None, buf)
     }
 
-    /// Single-line body terminated by `\r\n.\r\n`.
+    const fn message(body: &'static [u8]) -> Data {
+        Data::Message(Bytes::from_static(body))
+    }
+
+    /// RFC 5321 §4.1.1.4: the message ends at a line with only a dot. That may
+    /// be the first line, and whatever follows is left in the buffer.
     #[test]
-    fn data_decode_simple() {
-        let mut codec = DataCodec::new(1024);
-        let mut buf = BytesMut::from("Hello world\r\n.\r\n");
-        let body = codec
-            .decode(&mut buf)
-            .expect("decode ok")
-            .expect("body present");
-        assert_eq!(&body[..], b"Hello world\r\n");
-        assert!(buf.is_empty());
+    fn data_decode() {
+        for (input, body) in [
+            (&b".\r\nNEXT"[..], &b""[..]),
+            (b"Hello world\r\n.\r\nNEXT", b"Hello world\r\n"),
+            (b"a.\r\n.\nb\r\n.\r\nNEXT", b"a.\r\n.\nb\r\n"),
+        ] {
+            let (data, rest) = decode_data(1024, &[input]);
+            assert_eq!(data, Some(message(body)));
+            assert_eq!(&rest[..], b"NEXT");
+        }
+    }
+
+    /// The outcome doesn't depend on how the message is split up in transit.
+    #[test]
+    fn data_decode_in_pieces() {
+        for (max_size, input, expected) in [
+            (1024, &b".\r\n"[..], message(b"")),
+            (1024, b"a\r\n\r\nb\r\n.\r\n", message(b"a\r\n\r\nb\r\n")),
+            (10, b"abcdefgh\r\n.\r\n", message(b"abcdefgh\r\n")),
+            (9, b"abcdefgh\r\n.\r\n", Data::TooLarge),
+            (3, b"abcdefgh\r\n.\r\n", Data::TooLarge),
+            // Discarded text can't be mistaken for an empty message.
+            (3, b"abcdefgh.\r\nijkl\r\n.\r\n", Data::TooLarge),
+        ] {
+            for size in 1..=input.len() {
+                let chunks: Vec<_> = input.chunks(size).collect();
+                let (data, rest) = decode_data(max_size, &chunks);
+                assert_eq!(data.as_ref(), Some(&expected), "{size} at a time");
+                assert_eq!(&rest[..], b"", "{size} at a time");
+            }
+        }
     }
 
     /// RFC 5321 §4.5.2: lines starting with `..` have the leading `.` stripped.
     #[test]
     fn data_decode_dot_unstuffing() {
-        let mut codec = DataCodec::new(1024);
-        let mut buf = BytesMut::from("line1\r\n..dotline\r\n.\r\n");
-        let body = codec
-            .decode(&mut buf)
-            .expect("decode ok")
-            .expect("body present");
-        assert_eq!(&body[..], b"line1\r\n.dotline\r\n");
+        let (data, _) = decode_data(1024, &[b"line1\r\n..dotline\r\n.\r\n"]);
+        assert_eq!(data, Some(message(b"line1\r\n.dotline\r\n")));
     }
 
     /// Returns `None` when the terminator has not yet been seen.
     #[test]
     fn data_decode_partial() {
-        let mut codec = DataCodec::new(1024);
-        let mut buf = BytesMut::from("incomplete data");
-        assert!(codec.decode(&mut buf).expect("decode ok").is_none());
+        let (data, rest) = decode_data(1024, &[b"incomplete data"]);
+        assert_eq!(data, None);
+        assert_eq!(&rest[..], b"incomplete data");
     }
 
-    /// Returns an error when the buffered data exceeds `max_size`.
+    /// A message of exactly the maximum size is accepted, and one byte more is
+    /// not.
     #[test]
-    fn data_decode_too_large() {
-        let mut codec = DataCodec::new(10);
-        let mut buf = BytesMut::from("this is definitely more than ten bytes of data");
-        codec.decode(&mut buf).expect_err("body exceeds max_size");
+    fn data_decode_size_limit() {
+        let input = b"12345678\r\n.\r\n";
+        // The first of the two pieces is as long as it can be while incomplete.
+        let (start, end) = input.split_at(input.len() - 1);
+        for chunks in [&[&input[..]][..], &[start, end]] {
+            assert_eq!(decode_data(10, chunks).0, Some(message(b"12345678\r\n")));
+            assert_eq!(decode_data(9, chunks).0, Some(Data::TooLarge));
+        }
     }
 
-    /// Remaining bytes after the terminator are left in the buffer.
+    /// An oversized message isn't held in memory while it is discarded, and the
+    /// next one is unaffected.
     #[test]
-    fn data_decode_leaves_remainder() {
-        let mut codec = DataCodec::new(1024);
-        let mut buf = BytesMut::from("body\r\n.\r\nNEXT");
-        let body = codec
-            .decode(&mut buf)
-            .expect("decode ok")
-            .expect("body present");
-        assert_eq!(&body[..], b"body\r\n");
-        assert_eq!(&buf[..], b"NEXT");
+    fn data_decode_discards_oversized() {
+        let mut codec = DataCodec::new(100);
+        let mut buf = BytesMut::new();
+        for _ in 0..100 {
+            buf.extend_from_slice(&[b'x'; 50]);
+            assert_eq!(codec.decode(&mut buf).expect("decode ok"), None);
+            assert!(buf.len() <= 104, "holding {} bytes", buf.len());
+        }
+        buf.extend_from_slice(b"\r\n.\r\n.\r\n");
+        let mut next = || codec.decode(&mut buf).expect("decode ok");
+        assert_eq!(next(), Some(Data::TooLarge));
+        assert_eq!(next(), Some(message(b"")));
     }
 }
