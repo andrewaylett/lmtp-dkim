@@ -95,7 +95,7 @@ socket = "/run/dovecot/lmtp"
 [arc]
 domain      = "example.com"
 selector    = "arc2024"
-key_file    = "/etc/lmtp-dkim/arc-ed25519.pem"
+key_file    = "/etc/lmtp-dkim/arc.pem"
 authserv_id = "mx.example.com"
 ```
 
@@ -139,7 +139,7 @@ port = 25
 [[dkim]]
 domain   = "example.com"
 selector = "dkim2024"
-key_file = "/etc/lmtp-dkim/dkim-ed25519.pem"
+key_file = "/etc/lmtp-dkim/dkim.pem"
 ```
 
 A TCP downstream is taken to be an SMTP server. Add `protocol = "lmtp"` to the
@@ -183,20 +183,27 @@ it again if Postfix retries.
 
 ### Key format
 
-Private keys must be PKCS#8 PEM files. Ed25519 is recommended for new
-deployments; RSA-2048 is also supported for compatibility.
+Private keys must be PKCS#8 PEM files. Use RSA-2048 for both DKIM and ARC, since
+many large providers [can't verify Ed25519 signatures](https://redsift.com/blog/ed25519-dkim-support-weak-keys). Ed25519
+keys work too, if you know that whoever receives the mail supports them.
 
-Generate an Ed25519 DKIM key:
+Generate a key:
 
 ```sh
-openssl genpkey -algorithm ED25519 -out dkim-ed25519.pem
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out dkim.pem
 ```
 
-Publish the corresponding public key as a DNS TXT record at
-`<selector>._domainkey.<domain>`:
+Get its public key:
+
+```sh
+openssl pkey -in dkim.pem -pubout -outform DER | openssl base64 -A
+```
+
+Publish that as a DNS TXT record at `<selector>._domainkey.<domain>`. It's too
+long for one string, so split it into several of up to 255 characters each:
 
 ```
-v=DKIM1; k=ed25519; p=<base64-encoded-public-key>
+v=DKIM1; k=rsa; p=<base64-encoded-public-key>
 ```
 
 ## Building
