@@ -25,6 +25,8 @@
 //! address (RFC 5321 section 4.1.2). Parameters are key=value pairs or bare
 //! keywords. Recognised parameters include `SIZE=<n>` and `BODY=8BITMIME`.
 
+use std::fmt;
+
 use crate::xforward::{self, Attribute};
 use crate::{Error, Path, Result};
 
@@ -195,14 +197,20 @@ impl Command {
     }
 }
 
-impl std::fmt::Display for Command {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Lhlo { client_domain } => write!(f, "LHLO {client_domain}"),
             Self::Ehlo { client_domain } => write!(f, "EHLO {client_domain}"),
             Self::Helo { client_domain } => write!(f, "HELO {client_domain}"),
-            Self::Mail { from, .. } => write!(f, "MAIL FROM:{from}"),
-            Self::Rcpt { to, .. } => write!(f, "RCPT TO:{to}"),
+            Self::Mail { from, parameters } => {
+                write!(f, "MAIL FROM:{from}")?;
+                parameters.iter().try_for_each(|p| write!(f, " {p}"))
+            }
+            Self::Rcpt { to, parameters } => {
+                write!(f, "RCPT TO:{to}")?;
+                parameters.iter().try_for_each(|p| write!(f, " {p}"))
+            }
             Self::Data => f.write_str("DATA"),
             Self::Rset => f.write_str("RSET"),
             Self::Noop => f.write_str("NOOP"),
@@ -228,6 +236,17 @@ pub enum MailParam {
     Unknown(String),
 }
 
+impl fmt::Display for MailParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Size(size) => write!(f, "SIZE={size}"),
+            Self::Body7Bit => f.write_str("BODY=7BIT"),
+            Self::Body8BitMime => f.write_str("BODY=8BITMIME"),
+            Self::Unknown(parameter) => f.write_str(parameter),
+        }
+    }
+}
+
 /// An ESMTP parameter for the `RCPT TO` command.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +255,15 @@ pub enum RcptParam {
     Unknown(String),
 }
 
-// ── Private helpers ───────────────────────────────────────────────────────────
+impl fmt::Display for RcptParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(parameter) => f.write_str(parameter),
+        }
+    }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────
 
 trait StripPrefixCi {
     fn strip_prefix_ci(&self, prefix: &str) -> Option<&str>;
@@ -246,6 +273,22 @@ impl StripPrefixCi for str {
     fn strip_prefix_ci(&self, prefix: &str) -> Option<&str> {
         (self.len() >= prefix.len() && self[..prefix.len()].eq_ignore_ascii_case(prefix))
             .then(|| &self[prefix.len()..])
+    }
+}
+
+/// The extension that defines a parameter for `MAIL` or `RCPT`, if we know it.
+///
+/// Sending the parameter to a server without the extension is an error.
+pub(crate) fn defining_extension(parameter: &str) -> Option<&'static str> {
+    let (keyword, _) = parameter.split_once('=').unwrap_or((parameter, ""));
+    match keyword.to_ascii_uppercase().as_str() {
+        // RFC 3461
+        "RET" | "ENVID" | "NOTIFY" | "ORCPT" => Some("DSN"),
+        // RFC 4954
+        "AUTH" => Some("AUTH"),
+        // RFC 6531
+        "SMTPUTF8" => Some("SMTPUTF8"),
+        _ => None,
     }
 }
 
@@ -326,6 +369,18 @@ mod tests {
             unreachable!("MAIL FROM:<> always produces the Mail variant");
         };
         assert!(parameters.contains(&MailParam::Size(12345)));
+    }
+
+    /// Parameters are written as they were read, whether we know them or not.
+    #[test]
+    fn parameters_written() {
+        for line in [
+            "MAIL FROM:<> SIZE=1 BODY=7BIT",
+            "MAIL FROM:<a@example.com> BODY=8BITMIME RET=HDRS",
+            "RCPT TO:<a@example.com> NOTIFY=NEVER ORCPT=rfc822;b@example.com",
+        ] {
+            assert_eq!(Command::parse(line).expect(line).to_string(), line);
+        }
     }
 
     /// RFC 5321 §4.1.1.3: RCPT TO with a forward-path.

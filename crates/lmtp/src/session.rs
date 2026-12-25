@@ -25,7 +25,8 @@
 //! [`MessageHandler::handle`], which returns one [`Reply`] per
 //! recipient. The session then sends those replies in order.
 
-use crate::{Result, command::Command, response::Reply};
+use crate::command::{Command, RcptParam};
+use crate::{Result, response::Reply};
 use email_primitives::Message;
 use tracing::{error, warn};
 
@@ -67,7 +68,7 @@ pub(crate) enum SessionState {
         ///
         /// LMTP requires that per-recipient DATA responses are sent in the
         /// same order as the `RCPT TO` commands (RFC 2033 section 4.2).
-        recipients: Vec<Path>,
+        recipients: Vec<Recipient>,
     },
 
     /// `DATA` command received and `354` sent. Accumulating message data.
@@ -79,7 +80,7 @@ pub(crate) enum SessionState {
         /// ESMTP parameters from `MAIL FROM`.
         mail_params: Vec<crate::command::MailParam>,
         /// The recipients awaiting per-message responses.
-        recipients: Vec<Path>,
+        recipients: Vec<Recipient>,
     },
 
     /// `QUIT` received; `221` sent; connection should be closed.
@@ -87,6 +88,16 @@ pub(crate) enum SessionState {
 
     /// Invalid state
     Invalid,
+}
+
+/// A recipient of a message.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// The address.
+    pub path: Path,
+    /// ESMTP parameters from the `RCPT TO` command.
+    pub parameters: Vec<RcptParam>,
 }
 
 /// Envelope information for a received message.
@@ -97,8 +108,8 @@ pub struct Envelope {
     pub client_domain: String,
     /// The `MAIL FROM` reverse-path.
     pub sender: Path,
-    /// The accepted `RCPT TO` addresses, in order.
-    pub recipients: Vec<Path>,
+    /// The accepted recipients, in order.
+    pub recipients: Vec<Recipient>,
     /// ESMTP parameters from the `MAIL FROM` command.
     pub mail_params: Vec<crate::command::MailParam>,
     /// Where the message came from, if the client told us with `XFORWARD`.
@@ -112,8 +123,8 @@ pub struct Envelope {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct RecipientResult {
-    /// The recipient address.
-    pub recipient: Path,
+    /// The recipient.
+    pub recipient: Recipient,
     /// The reply to send to the client for this recipient.
     ///
     /// Must be a `2xx`, `4xx`, or `5xx` reply. The LMTP client will record
@@ -124,7 +135,7 @@ pub struct RecipientResult {
 impl RecipientResult {
     /// Record `reply` as the outcome for `recipient`.
     #[must_use]
-    pub const fn new(recipient: Path, reply: Reply) -> Self {
+    pub const fn new(recipient: Recipient, reply: Reply) -> Self {
         Self { recipient, reply }
     }
 }
@@ -206,6 +217,9 @@ impl<H: MessageHandler> Session<H> {
                 format!("{} Hello", self.hostname),
                 "8BITMIME".to_owned(),
                 "ENHANCEDSTATUSCODES".to_owned(),
+                // These two only ask us to pass something on.
+                "DSN".to_owned(),
+                "SMTPUTF8".to_owned(),
                 xforward::EXTENSION.to_owned(),
             ],
         )
@@ -316,13 +330,16 @@ impl<H: MessageHandler> Session<H> {
                     sender,
                     mail_params,
                 },
-                Command::Rcpt { to, .. },
+                Command::Rcpt { to, parameters },
             ) => (
                 SessionState::HasRecipients {
                     client_domain,
                     sender,
                     mail_params,
-                    recipients: vec![to],
+                    recipients: vec![Recipient {
+                        path: to,
+                        parameters,
+                    }],
                 },
                 Ok(Reply::ok()),
             ),
@@ -336,9 +353,12 @@ impl<H: MessageHandler> Session<H> {
                     mail_params,
                     mut recipients,
                 },
-                Command::Rcpt { to, .. },
+                Command::Rcpt { to, parameters },
             ) => {
-                recipients.push(to);
+                recipients.push(Recipient {
+                    path: to,
+                    parameters,
+                });
                 (
                     SessionState::HasRecipients {
                         client_domain,
@@ -475,7 +495,7 @@ mod tests {
 
     use bytes::Bytes;
 
-    use super::{Envelope, MessageHandler, RecipientResult, Session};
+    use super::{Envelope, MessageHandler, Recipient, RecipientResult, Session};
     use crate::{Command, Error, Origin, Path, Protocol, Reply, ReplyCode, Result};
     use email_primitives::Message;
 
@@ -689,7 +709,10 @@ mod tests {
     /// The outcome is recorded against the recipient it was given for.
     #[test]
     fn recipient_result() {
-        let (bob, _) = Path::parse("<bob@example.com>").expect("path");
+        let bob = Recipient {
+            path: Path::parse("<bob@example.com>").expect("path").0,
+            parameters: Vec::new(),
+        };
         let result = RecipientResult::new(bob.clone(), Reply::ok());
         assert_eq!(result.recipient, bob);
         assert_eq!(result.reply.code, ReplyCode::OK);
