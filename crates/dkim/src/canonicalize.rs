@@ -66,11 +66,19 @@ use crate::signature::CanonicalizationAlgorithm;
 pub fn canonicalize_header(header: &Header, algo: CanonicalizationAlgorithm) -> Vec<u8> {
     match algo {
         // RFC 6376 §3.4.1: simple — use wire form verbatim (name:value\r\n)
-        CanonicalizationAlgorithm::Simple => header.to_wire().into_bytes(),
+        CanonicalizationAlgorithm::Simple => header.to_wire(),
 
         // RFC 6376 §3.4.2: relaxed — lowercase name, unfold+normalize value
         CanonicalizationAlgorithm::Relaxed => {
-            let value = collapse_wsp(header.value.unfold().as_bytes());
+            // CR and LF are only ever found together, where the value is folded.
+            let unfolded: Vec<u8> = header
+                .value
+                .as_bytes()
+                .iter()
+                .copied()
+                .filter(|b| !b"\r\n".contains(b))
+                .collect();
+            let value = collapse_wsp(&unfolded);
             let value = value.strip_prefix(b" ").unwrap_or(&value);
             let value = value.strip_suffix(b" ").unwrap_or(value);
 
@@ -269,6 +277,23 @@ mod tests {
     }
 
     // ── Headers (multi-header) canonicalization ──────────────────────────────
+
+    /// RFC 6376 §3.4: bytes that aren't UTF-8 are hashed as they are.
+    #[test]
+    fn header_not_utf8() {
+        let header = Header::new(
+            HeaderName::new("Subject").expect("valid name"),
+            HeaderValue::from_bytes(b" caf\xe9 \r\n\t\xff ").expect("valid value"),
+        );
+        assert_eq!(
+            canonicalize_header(&header, CanonicalizationAlgorithm::Simple),
+            b"Subject: caf\xe9 \r\n\t\xff \r\n"
+        );
+        assert_eq!(
+            canonicalize_header(&header, CanonicalizationAlgorithm::Relaxed),
+            b"subject:caf\xe9 \xff\r\n"
+        );
+    }
 
     /// RFC 6376 §5.4.2: headers are consumed bottom-up for repeated names.
     #[test]

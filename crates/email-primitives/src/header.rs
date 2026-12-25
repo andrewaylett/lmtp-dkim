@@ -118,7 +118,12 @@ impl std::fmt::Display for HeaderName {
 /// trailing `CRLF` but **without** the terminating `CRLF` of the DKIM-Signature
 /// itself) is included in the hash input. See RFC 6376 section 3.4.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeaderValue(pub(crate) String);
+pub struct HeaderValue {
+    /// The value as text, with U+FFFD in place of anything that isn't UTF-8.
+    text: String,
+    /// The original value, if that isn't the same as `text`.
+    raw: Option<Vec<u8>>,
+}
 
 impl HeaderValue {
     /// Construct a header value from a raw string.
@@ -131,8 +136,8 @@ impl HeaderValue {
     /// Returns [`Error::InvalidHeaderValue`] if the value contains bare CR or
     /// LF outside of `CRLF`-WSP folding sequences.
     pub fn new<T: Into<String>>(value: T) -> Result<Self> {
-        let s: String = value.into();
-        let bytes = s.as_bytes();
+        let text: String = value.into();
+        let bytes = text.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
             match bytes[i] {
@@ -142,24 +147,49 @@ impl HeaderValue {
                         && bytes[i + 1] == b'\n'
                         && (bytes[i + 2] == b' ' || bytes[i + 2] == b'\t');
                     if !ok {
-                        return Err(Error::InvalidHeaderValue(s));
+                        return Err(Error::InvalidHeaderValue(text));
                     }
                     i += 3;
                 }
                 b'\n' => {
                     // Bare LF is never valid in a header value.
-                    return Err(Error::InvalidHeaderValue(s));
+                    return Err(Error::InvalidHeaderValue(text));
                 }
                 _ => i += 1,
             }
         }
-        Ok(Self(s))
+        Ok(Self { text, raw: None })
     }
 
-    /// The value with original folding preserved.
+    /// Construct a header value from bytes, which may not be UTF-8.
+    ///
+    /// Header fields ought to be ASCII, or UTF-8 at most (RFC 6532), but some
+    /// software sends other encodings regardless. Such a value is kept as it is,
+    /// so that it can be passed on and so that signatures still match.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`HeaderValue::new`].
+    pub fn from_bytes(value: &[u8]) -> Result<Self> {
+        let text = String::from_utf8_lossy(value);
+        let raw = (text.as_bytes() != value).then(|| value.to_vec());
+        Ok(Self {
+            raw,
+            ..Self::new(text)?
+        })
+    }
+
+    /// The value as text, with original folding preserved. Anything that isn't
+    /// UTF-8 is replaced with U+FFFD.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// The exact value, with original folding preserved.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.text.as_bytes())
     }
 
     /// Unfold the value by removing `CRLF` sequences that are followed by WSP
@@ -171,13 +201,13 @@ impl HeaderValue {
     pub fn unfold(&self) -> String {
         // RFC 5322 §2.2.3: "remove any CRLF that is immediately followed by WSP".
         // Removing "\r\n" leaves the WSP character in place, which is correct.
-        self.0.replace("\r\n ", " ").replace("\r\n\t", "\t")
+        self.text.replace("\r\n ", " ").replace("\r\n\t", "\t")
     }
 }
 
 impl std::fmt::Display for HeaderValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -213,7 +243,7 @@ impl Header {
     /// # Errors
     ///
     /// Returns [`Error::MalformedMessage`] if the input has no `:` separator or
-    /// contains non-UTF-8 bytes. Returns [`Error::InvalidHeaderName`] or
+    /// the name contains non-UTF-8 bytes. Returns [`Error::InvalidHeaderName`] or
     /// [`Error::InvalidHeaderValue`] for structurally invalid fields.
     pub fn parse(input: &Bytes) -> Result<Self> {
         let (name_bytes, remainder) = (
@@ -235,12 +265,9 @@ impl Header {
         let name = HeaderName::new(name_str)?;
 
         // Value is everything after ':' up to (but not including) the final CRLF.
-        let value_str = std::str::from_utf8(remainder).map_err(|e| Error::MalformedMessage {
-            reason: format!("non-UTF-8 header field value: {e}"),
-        })?;
         // Strip exactly the trailing CRLF (folds inside are preserved).
-        let value_str = value_str.strip_suffix("\r\n").unwrap_or(value_str);
-        let value = HeaderValue::new(value_str)?;
+        let value = remainder.strip_suffix(b"\r\n").unwrap_or(remainder);
+        let value = HeaderValue::from_bytes(value)?;
 
         Ok(Self { name, value })
     }
@@ -249,8 +276,14 @@ impl Header {
     ///
     /// Consumers should not add an extra `CRLF`; the trailing `CRLF` is included.
     #[must_use]
-    pub fn to_wire(&self) -> String {
-        format!("{}:{}\r\n", self.name, self.value)
+    pub fn to_wire(&self) -> Vec<u8> {
+        [
+            self.name.as_str().as_bytes(),
+            b":",
+            self.value.as_bytes(),
+            b"\r\n",
+        ]
+        .concat()
     }
 }
 
@@ -519,7 +552,25 @@ mod rfc5322_header_parse {
     fn wire_round_trip() {
         let original = "Subject: Hello\r\n";
         let h = Header::parse(&Bytes::from_static(original.as_bytes())).expect("valid header");
+        assert_eq!(h.to_wire(), original.as_bytes());
+    }
+
+    /// Not allowed by RFC 5322 or RFC 6532, but it happens. The value can be read,
+    /// and the original isn't lost.
+    #[test]
+    fn not_utf8() {
+        let original = b"Subject: caf\xe9\r\n \xc3\xa9\r\n";
+        let h = Header::parse(&Bytes::from_static(original)).expect("valid header");
+        assert_eq!(h.value.as_str(), " caf\u{fffd}\r\n \u{e9}");
+        assert_eq!(h.value.as_bytes(), b" caf\xe9\r\n \xc3\xa9");
         assert_eq!(h.to_wire(), original);
+        assert_eq!(h.to_string(), "Subject: caf\u{fffd}\r\n \u{e9}");
+
+        let other = Header::parse(&Bytes::from_static(b"Subject: caf\xe8\r\n \xc3\xa9\r\n"))
+            .expect("valid header");
+        assert_ne!(h, other);
+
+        HeaderValue::from_bytes(b" \xe9\n").expect_err("bare LF");
     }
 
     /// RFC 5322 §2.2: leading space after colon is part of value.

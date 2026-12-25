@@ -84,7 +84,7 @@ impl Message {
     pub fn to_bytes(&self) -> Bytes {
         let mut buf = Vec::with_capacity(self.wire_len());
         for header in self.headers.iter() {
-            buf.extend_from_slice(header.to_wire().as_bytes());
+            buf.extend_from_slice(&header.to_wire());
         }
         buf.extend_from_slice(b"\r\n"); // blank line separator
         buf.extend_from_slice(self.body.as_bytes());
@@ -98,7 +98,7 @@ impl Message {
         // plus 2 bytes for the blank-line separator, plus body length.
         self.headers
             .iter()
-            .map(|h| h.name.as_str().len() + 1 + h.value.as_str().len() + 2)
+            .map(|h| h.name.as_str().len() + 1 + h.value.as_bytes().len() + 2)
             .sum::<usize>()
             + 2
             + self.body.len()
@@ -206,6 +206,11 @@ mod rfc5322_message {
     fn wire_len_matches_to_bytes() {
         let msg = Message::parse(&simple_bytes()).expect("valid message");
         assert_eq!(msg.wire_len(), msg.to_bytes().len());
+
+        let original = Bytes::from_static(b"Subject: caf\xe9\r\n\r\n\xe9");
+        let msg = Message::parse(&original).expect("valid message");
+        assert_eq!(msg.to_bytes(), original);
+        assert_eq!(msg.wire_len(), original.len());
     }
 
     /// RFC 5322 §2.1: missing `\r\n\r\n` separator is an error.
