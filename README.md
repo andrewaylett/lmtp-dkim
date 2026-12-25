@@ -146,6 +146,11 @@ This works both before the queue (`smtpd_proxy_filter`) and after it
 (`content_filter`). Postfix's [SMTPD_PROXY_README] and [FILTER_README] describe
 the other half of the configuration.
 
+Postfix can say which client each message came from, and the service passes that
+on for the second Postfix service to log. For this, set
+`smtpd_authorized_xforward_hosts = 127.0.0.0/8` on the second one. A
+`content_filter` also needs `smtp_send_xforward_command = yes` on its transport.
+
 SMTP has one reply for the whole message, so if any recipient is refused then
 nobody gets it, and Postfix is given the refusal. If the downstream speaks LMTP
 it might refuse someone after others have accepted the message, and they'll get

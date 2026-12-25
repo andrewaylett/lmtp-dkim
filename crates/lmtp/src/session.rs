@@ -624,12 +624,10 @@ mod tests {
                 .await
                 .expect("replies");
         }
-        let first = Origin {
-            address: "192.0.2.1".parse().ok(),
-            helo: Some("mail".to_owned()),
-        };
         let origins = handler.origins.lock().expect("not poisoned");
-        assert_eq!(*origins, [first, Origin::default(), Origin::default()]);
+        assert_eq!(origins[0].address, "192.0.2.1".parse().ok());
+        assert_eq!(origins[0].helo.as_deref(), Some("mail"));
+        assert_eq!(origins[1..], [Origin::default(), Origin::default()]);
     }
 
     /// RFC 2033 §4.1: a client that speaks the wrong protocol is refused.
