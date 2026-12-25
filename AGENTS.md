@@ -29,9 +29,10 @@ crates/
 renovate.json                   Renovate dependency update config
 ```
 
-All implementations are `todo!()` stubs with comprehensive documentation
-explaining what each function must do and which RFC section governs it.
-Filling in those stubs is the primary work remaining.
+What hasn't been implemented yet is a `todo!()` stub, with documentation
+explaining what the function must do and which RFC section governs it. The RFC
+is right where the two disagree. Filling in those stubs is the primary work
+remaining.
 
 ## Essential commands
 
@@ -88,14 +89,14 @@ The natural implementation order follows the dependency graph:
 
 11. **`dkim/verify`**: implement `Verifier::verify` end-to-end.
 
-12. **`arc/auth_results`**: implement `AuthResultsValue::parse` (RFC 7601 §2.2).
+12. **`arc/auth_results`**: implement `AuthResultsValue::parse` (RFC 8601 §2.2).
 
 13. **`arc/headers`**: implement parsing and serialisation for `ArcSeal`,
     `ArcMessageSignature`, `AuthenticationResults`.
 
-14. **`arc/chain`**: implement `ChainValidator::validate` (RFC 8617 §6).
+14. **`arc/chain`**: implement `ChainValidator::validate` (RFC 8617 §5.2).
 
-15. **`arc/seal`**: implement `ArcSigner::seal` (RFC 8617 §5).
+15. **`arc/seal`**: implement `ArcSigner::seal` (RFC 8617 §5.1).
 
 16. **`service/inbound`** + **`service/outbound`**: wire the above into the
     `MessageHandler` implementations and `run()` entry points.
@@ -120,16 +121,24 @@ The natural implementation order follows the dependency graph:
   (RFC 8617 §5.1). Reading the headers top-to-bottom gives descending
   instance numbers.
 
-- **ARC seal hash input order**: the AS hash input is AAR(1..N) || AMS(1..N)
-  || AS(1..N-1) || AS(N, b=empty). See RFC 8617 §5.1.1 and the comment in
-  `arc/src/seal.rs`.
+- **ARC seal hash input order**: the AS hash input is each ARC set in
+  ascending order of instance, and within each set AAR || AMS || AS. The last
+  AS is the one being signed, with `b=` empty (RFC 8617 §5.1.1). When sealing
+  with `cv=fail`, only the new set is covered (RFC 8617 §5.1.2).
+
+- **AMS header list**: `h=` in an ARC-Message-Signature must not include any of
+  the ARC header fields, or `Authentication-Results` (RFC 8617 §4.1.2).
+
+- **ARC validation**: the chain depends on every AS, but only on the newest AMS
+  (RFC 8617 §5.2). Older ones are expected to fail if a later hop changed the
+  message.
 
 - **DNS failure mode**: distinguish `temperror` (SERVFAIL/timeout → retry)
   from `permerror` (NXDOMAIN/no-record → permanent failure). See
   `dkim/src/dns.rs` and RFC 6376 §3.9.
 
 - **ARC instance limit**: if adding a new ARC set would set `i > 50`, the
-  service must not add ARC headers (RFC 8617 §5.1.1.3).
+  service must not add ARC headers (RFC 8617 §4.2.1).
 
 ## Canonical RFCs
 
@@ -143,11 +152,11 @@ comments as complete specifications.
 | `email-primitives` | RFC 5321, RFC 5322           |
 | `lmtp`             | RFC 2033, RFC 5321           |
 | `dkim`             | RFC 6376, RFC 8301, RFC 8463 |
-| `arc`              | RFC 8617, RFC 7601           |
+| `arc`              | RFC 8617, RFC 8601           |
 
 ## Testing strategy
 
-**No tests are written yet.** When adding tests, follow these two classes:
+When adding tests, follow these two classes:
 
 ### Unit tests (in `#[cfg(test)]` modules within each crate)
 
