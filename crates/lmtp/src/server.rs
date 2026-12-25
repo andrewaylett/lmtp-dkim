@@ -1,4 +1,4 @@
-//! LMTP server listener.
+//! LMTP and SMTP server listener.
 //!
 //! The [`Server`] binds to a TCP address or a Unix domain socket and spawns a
 //! tokio task per connection. Each task runs a [`Session`] to completion.
@@ -43,7 +43,7 @@ use crate::codec::{CommandCodec, DataCodec};
 use crate::command::Command;
 use crate::response::ReplyCode;
 use crate::session::{MessageHandler, Session};
-use crate::{Error, Reply, Result};
+use crate::{Error, Protocol, Reply, Result};
 
 /// How long to wait after failing to accept a connection.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -54,12 +54,15 @@ impl<S> ReadWriteStream for S where
 {
 }
 
-/// Configuration for the LMTP server.
+/// Configuration for the server.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// The hostname to announce in the `220` greeting and `221` closing.
     pub hostname: String,
+
+    /// The protocol to speak. Defaults to LMTP.
+    pub protocol: Protocol,
 
     /// Maximum accepted message size in bytes (enforced in [`DataCodec`]).
     ///
@@ -77,13 +80,14 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             hostname: "localhost".to_owned(),
+            protocol: Protocol::Lmtp,
             max_message_size: crate::codec::DEFAULT_MAX_MESSAGE_SIZE,
             extensions: vec!["8BITMIME".to_owned(), "ENHANCEDSTATUSCODES".to_owned()],
         }
     }
 }
 
-/// An LMTP server that accepts connections and dispatches to a [`MessageHandler`].
+/// An LMTP or SMTP server that accepts connections and dispatches to a [`MessageHandler`].
 ///
 /// The `H` type is cloned (or Arc'd) for each accepted connection so that
 /// connections can run concurrently.
@@ -109,7 +113,7 @@ impl<H: MessageHandler> Server<H> {
     /// a connection doesn't stop the server.
     pub async fn serve_tcp(self, listener: TcpListener) -> Result<()> {
         let config = Arc::new(self.config);
-        info!(addr = ?listener.local_addr()?, "LMTP server listening (TCP)");
+        info!(addr = ?listener.local_addr()?, protocol = ?config.protocol, "listening (TCP)");
         loop {
             let Some((stream, peer_addr)) = accepted(listener.accept().await).await else {
                 continue;
@@ -133,7 +137,7 @@ impl<H: MessageHandler> Server<H> {
     /// server.
     pub async fn serve_unix(self, listener: UnixListener) -> Result<()> {
         let config = Arc::new(self.config);
-        info!("LMTP server listening (Unix socket)");
+        info!(protocol = ?config.protocol, "listening (Unix socket)");
         loop {
             let Some((stream, _)) = accepted(listener.accept().await).await else {
                 continue;
@@ -148,7 +152,7 @@ impl<H: MessageHandler> Server<H> {
         }
     }
 
-    /// Drive a single LMTP session to completion over an async stream.
+    /// Drive a single session to completion over an async stream.
     ///
     /// `S` must implement both `AsyncRead` and `AsyncWrite` (satisfied by
     /// `TcpStream` and `UnixStream`).
@@ -158,6 +162,7 @@ impl<H: MessageHandler> Server<H> {
         stream: S,
     ) -> Result<()> {
         let mut session = Session::new(&config.hostname, handler);
+        session.protocol = config.protocol;
         let mut framed = Framed::new(stream, CommandCodec::new());
 
         // RFC 2033 §4: server sends 220 greeting immediately after connection.
@@ -208,7 +213,7 @@ impl<H: MessageHandler> Server<H> {
     }
 
     /// Switch to [`DataCodec`], read the message body, call [`Session::receive_data`],
-    /// send per-recipient replies, then switch back to [`CommandCodec`].
+    /// send the replies, then switch back to [`CommandCodec`].
     async fn receive_body<S: ReadWriteStream>(
         framed: Framed<S, CommandCodec>,
         session: &mut Session<H>,
@@ -284,14 +289,15 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
-
     use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
     use tokio::time::Instant;
 
     use super::{ACCEPT_RETRY_DELAY, ReadWriteStream, Server, ServerConfig, accepted};
     use crate::session::{Envelope, MessageHandler, RecipientResult};
-    use crate::{Reply, Result};
+    use crate::{Protocol, Reply, Result};
     use email_primitives::Message;
+
+    const SESSION: &[u8] = b"HELO client\r\nQUIT\r\n";
 
     #[derive(Clone)]
     struct OkHandler;
@@ -322,8 +328,12 @@ mod tests {
     /// Writes all `script` bytes upfront (they fit in the duplex buffer), runs
     /// the session to completion, then returns everything the server wrote.
     async fn run(script: &[u8]) -> String {
+        run_with(ServerConfig::default(), script).await
+    }
+
+    async fn run_with(config: ServerConfig, script: &[u8]) -> String {
         let (mut client, server) = duplex(65536);
-        let config = Arc::new(ServerConfig::default());
+        let config = Arc::new(config);
         client
             .write_all(script)
             .await
@@ -439,6 +449,73 @@ mod tests {
             codes,
             ["220", "503", "250", "501", "250", "250", "503", "221"]
         );
+    }
+
+    /// The conversation that Postfix has with an `smtpd_proxy_filter`: two
+    /// recipients, but only one reply to the message.
+    #[tokio::test]
+    async fn smtp_transaction() {
+        let config = ServerConfig {
+            protocol: Protocol::Smtp,
+            ..ServerConfig::default()
+        };
+        let script = b"EHLO mx.example.com\r\n\
+                       XFORWARD ADDR=192.0.2.1 HELO=client.example.org\r\n\
+                       MAIL FROM:<a@example.org> SIZE=15 BODY=8BITMIME\r\n\
+                       RCPT TO:<b@example.com> ORCPT=rfc822;b@example.com\r\n\
+                       RCPT TO:<c@example.com>\r\n\
+                       DATA\r\n\
+                       Subject: test\r\n\
+                       \r\n\
+                       .\r\n\
+                       QUIT\r\n";
+        let out = run_with(config, script).await;
+        let codes: Vec<_> = out
+            .lines()
+            .filter(|line| line.as_bytes()[3] == b' ')
+            .map(|line| &line[..3])
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "220", "250", "250", "250", "250", "250", "354", "250", "221"
+            ]
+        );
+    }
+
+    /// The configured protocol is used over both kinds of socket.
+    #[tokio::test]
+    async fn listeners_speak_smtp() {
+        let config = ServerConfig {
+            protocol: Protocol::Smtp,
+            ..ServerConfig::default()
+        };
+        let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind TCP");
+        let address = tcp.local_addr().expect("address");
+        let dir = tempfile::tempdir().expect("directory");
+        let socket = dir.path().join("smtp.sock");
+        let unix = UnixListener::bind(&socket).expect("bind Unix");
+        tokio::spawn(Server::new(config.clone(), OkHandler).serve_tcp(tcp));
+        tokio::spawn(Server::new(config, OkHandler).serve_unix(unix));
+
+        let mut client = TcpStream::connect(address).await.expect("connect TCP");
+        client.write_all(SESSION).await.expect("send");
+        client.shutdown().await.expect("shutdown write");
+        let mut tcp_replies = String::new();
+        client.read_to_string(&mut tcp_replies).await.expect("read");
+
+        let mut client = UnixStream::connect(&socket).await.expect("connect Unix");
+        client.write_all(SESSION).await.expect("send");
+        client.shutdown().await.expect("shutdown write");
+        let mut unix_replies = String::new();
+        client
+            .read_to_string(&mut unix_replies)
+            .await
+            .expect("read");
+
+        for replies in [tcp_replies, unix_replies] {
+            assert!(replies.contains("\r\n250 localhost\r\n221 "), "{replies:?}");
+        }
     }
 
     /// Full DATA transfer: LHLO → MAIL → RCPT → DATA → body → 250 per recipient.

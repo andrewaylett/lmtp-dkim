@@ -1,4 +1,4 @@
-//! Async LMTP server implementation, and a client for passing mail on.
+//! Async LMTP and SMTP server, and a client for passing mail on.
 //!
 //! # LMTP vs SMTP
 //!
@@ -18,6 +18,10 @@
 //! the message data is transferred, the server sends one `250`/`4xx`/`5xx`
 //! response for each accepted `RCPT TO` address, in the order they were
 //! accepted (RFC 2033 section 4.2).
+//!
+//! We speak SMTP too, but only to take the place of a content filter between two
+//! MTAs. It isn't meant to face the Internet. As SMTP has a single response, the
+//! message must be delivered to either all of its recipients or none of them.
 //!
 //! # Session state machine
 //!
@@ -112,6 +116,16 @@ pub enum Error {
     /// The underlying email-primitives library reported an error.
     #[error("email primitive error: {0}")]
     Primitive(#[from] email_primitives::Error),
+}
+
+/// The protocol that a server speaks.
+#[expect(clippy::exhaustive_enums, reason = "there are only two protocols")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// LMTP (RFC 2033).
+    Lmtp,
+    /// SMTP with extensions (RFC 5321).
+    Smtp,
 }
 
 /// Convenience `Result` alias.

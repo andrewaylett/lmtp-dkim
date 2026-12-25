@@ -2,10 +2,11 @@
 //! a message to the MTA that's now sending it to us.
 //!
 //! The specification is Postfix's [XFORWARD_README]. It isn't an RFC. Postfix
-//! only uses the extension if `lmtp_send_xforward_command = yes`.
+//! uses the extension with a before-queue filter (`smtpd_proxy_filter`), but
+//! otherwise only if `lmtp_send_xforward_command = yes`.
 //!
 //! There are other attributes, but we only ask for the two that SPF needs, by
-//! listing them in the reply to `LHLO`.
+//! listing them in the reply to `LHLO` or `EHLO`.
 //!
 //! # Trust
 //!

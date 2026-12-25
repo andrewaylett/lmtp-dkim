@@ -204,6 +204,20 @@ impl Reply {
         )
     }
 
+    /// The refusal that matters most, if there are any: a transient one, as
+    /// the client can try again, or else the first.
+    #[must_use]
+    pub fn first_refusal(replies: &[Self]) -> Option<&Self> {
+        let mut refusals = replies.iter().filter(|reply| !reply.code.is_positive());
+        let first = refusals.next()?;
+        if first.code.is_transient() {
+            return Some(first);
+        }
+        refusals
+            .find(|reply| reply.code.is_transient())
+            .or(Some(first))
+    }
+
     /// `500 Syntax error, command unrecognised`
     #[must_use]
     pub fn syntax_error() -> Self {

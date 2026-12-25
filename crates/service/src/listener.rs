@@ -1,4 +1,4 @@
-//! Listening for LMTP connections, shared by both pipelines.
+//! Listening for connections, shared by both pipelines.
 
 use std::fs::{self, Permissions};
 use std::io;
@@ -21,20 +21,23 @@ pub(crate) async fn serve<H: MessageHandler>(
     let mut config = ServerConfig::default();
     config.hostname = settings.hostname();
     config.max_message_size = settings.max_message_size;
-    let server = Server::new(config, handler);
-
     match listen {
         ListenConfig::UnixSocket { socket, mode } => {
             let listener = bind_unix(socket, *mode)
                 .await
                 .with_context(|| format!("listening on {}", socket.display()))?;
-            server.serve_unix(listener).await?;
+            Server::new(config, handler).serve_unix(listener).await?;
         }
-        ListenConfig::Tcp { host, port } => {
+        ListenConfig::Tcp {
+            host,
+            port,
+            protocol,
+        } => {
+            config.protocol = (*protocol).into();
             let listener = TcpListener::bind((host.as_str(), *port))
                 .await
                 .with_context(|| format!("listening on {host}:{port}"))?;
-            server.serve_tcp(listener).await?;
+            Server::new(config, handler).serve_tcp(listener).await?;
         }
     }
     Ok(())

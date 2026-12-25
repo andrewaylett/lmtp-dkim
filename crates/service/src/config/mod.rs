@@ -43,6 +43,7 @@
 mod arc;
 mod dkim_signing;
 mod downstream;
+mod protocol;
 mod server_settings;
 
 use std::path::{Path, PathBuf};
@@ -50,6 +51,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use arc::ArcConfig;
 pub(crate) use dkim_signing::DkimSigningConfig;
 pub(crate) use downstream::DownstreamConfig;
+use protocol::MailProtocol;
 use serde::{Deserialize, Serialize};
 pub(crate) use server_settings::ServerSettings;
 
@@ -59,7 +61,7 @@ pub(crate) struct Config {
     /// Operating mode.
     pub mode: Mode,
 
-    /// LMTP listener configuration.
+    /// Listener configuration.
     pub listen: ListenConfig,
 
     /// Downstream LMTP/SMTP delivery configuration.
@@ -89,7 +91,7 @@ pub(crate) enum Mode {
     Outbound,
 }
 
-/// How and where to listen for incoming LMTP connections.
+/// How and where to listen for incoming connections.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ListenConfig {
@@ -107,6 +109,9 @@ pub(crate) enum ListenConfig {
         host: String,
         /// TCP port.
         port: u16,
+        /// The protocol that clients speak. Defaults to LMTP.
+        #[serde(default = "default_listen_protocol")]
+        protocol: MailProtocol,
     },
 }
 
@@ -142,6 +147,10 @@ impl Config {
         }
         Ok(())
     }
+}
+
+const fn default_listen_protocol() -> MailProtocol {
+    MailProtocol::Lmtp
 }
 
 const fn default_socket_mode() -> u32 {

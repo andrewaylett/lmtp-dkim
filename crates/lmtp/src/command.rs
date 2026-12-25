@@ -1,14 +1,15 @@
 //! LMTP client command types.
 //!
 //! LMTP reuses the SMTP command set (RFC 5321) with one substitution:
-//! `LHLO` replaces `EHLO`/`HELO`. The `HELO` command is explicitly
-//! disallowed in LMTP (RFC 2033 section 4.1).
+//! `LHLO` replaces `EHLO`/`HELO`. We parse all three, and it's up to the
+//! [session](crate::session) to refuse those that aren't part of its protocol.
 //!
 //! # Commands
 //!
 //! | Command | RFC ref | Description |
 //! |---------|---------|-------------|
 //! | `LHLO`  | RFC 2033 §4.1 | Opening greeting, replaces EHLO |
+//! | `EHLO`, `HELO` | RFC 5321 §4.1.1.1 | The same for SMTP, `HELO` being without extensions |
 //! | `MAIL`  | RFC 5321 §4.1.1.2 | Begin transaction, set reverse-path |
 //! | `RCPT`  | RFC 5321 §4.1.1.3 | Add a recipient |
 //! | `DATA`  | RFC 5321 §4.1.1.4 | Begin message transfer |
@@ -41,6 +42,22 @@ pub enum Command {
     /// `250-` continuation lines and a final `250 ` line.
     Lhlo {
         /// The domain or address literal the client claims to be.
+        client_domain: Domain,
+    },
+
+    /// `EHLO <domain>`
+    ///
+    /// The SMTP equivalent of `LHLO` (RFC 5321 section 4.1.1.1).
+    Ehlo {
+        /// The domain the client claims to be.
+        client_domain: Domain,
+    },
+
+    /// `HELO <domain>`
+    ///
+    /// Like `EHLO`, but from a client that doesn't know about extensions.
+    Helo {
+        /// The domain the client claims to be.
         client_domain: Domain,
     },
 
@@ -140,6 +157,14 @@ impl Command {
                 let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
                 Ok(Self::Lhlo { client_domain })
             }
+            "EHLO" => {
+                let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
+                Ok(Self::Ehlo { client_domain })
+            }
+            "HELO" => {
+                let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
+                Ok(Self::Helo { client_domain })
+            }
             "MAIL" => {
                 // RFC 5321 §4.1.1.2: MAIL FROM:<reverse-path> [SP params]
                 let rest = rest.strip_prefix_ci("FROM:").ok_or_else(bad)?;
@@ -169,7 +194,6 @@ impl Command {
                     xforward::parse(rest).ok_or_else(|| Error::BadParameter(line.to_owned()))?;
                 Ok(Self::Xforward { attributes })
             }
-            // RFC 2033 §4.1: HELO and EHLO are not valid in LMTP; all other verbs are unknown.
             _ => Err(bad()),
         }
     }
@@ -179,6 +203,8 @@ impl std::fmt::Display for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lhlo { client_domain } => write!(f, "LHLO {client_domain}"),
+            Self::Ehlo { client_domain } => write!(f, "EHLO {client_domain}"),
+            Self::Helo { client_domain } => write!(f, "HELO {client_domain}"),
             Self::Mail { from, .. } => write!(f, "MAIL FROM:{from}"),
             Self::Rcpt { to, .. } => write!(f, "RCPT TO:<{to}>"),
             Self::Data => f.write_str("DATA"),
@@ -372,16 +398,15 @@ mod tests {
         ));
     }
 
-    /// RFC 2033 §4.1: HELO is not valid in LMTP.
+    /// RFC 5321 §4.1.1.1: the domain is required.
     #[test]
-    fn parse_helo_rejected() {
-        Command::parse("HELO example.com").expect_err("HELO must be rejected");
-    }
-
-    /// RFC 2033 §4.1: EHLO is not valid in LMTP.
-    #[test]
-    fn parse_ehlo_rejected() {
-        Command::parse("EHLO example.com").expect_err("EHLO must be rejected");
+    fn parse_smtp_hello() {
+        for (line, helo) in [("EHLO example.com", false), ("HELO example.com", true)] {
+            let command = Command::parse(line).expect("valid hello");
+            assert_eq!(command.to_string(), line);
+            assert_eq!(matches!(command, Command::Helo { .. }), helo);
+            Command::parse(&line[..5]).expect_err("domain missing");
+        }
     }
 
     /// Unknown verbs are rejected.

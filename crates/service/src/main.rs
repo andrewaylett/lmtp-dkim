@@ -28,6 +28,9 @@
 //! The outbound handler DKIM-signs user-submitted mail and forwards it to the
 //! configured relay.
 //!
+//! Mail can arrive by SMTP instead of LMTP, so that the service can act as a
+//! content filter for an MTA.
+//!
 //! # Configuration
 //!
 //! See [`config::Config`] for the full configuration schema. A TOML file is

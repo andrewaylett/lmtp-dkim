@@ -21,7 +21,7 @@ use tokio_util::codec::Framed;
 use crate::codec::CommandCodec;
 use crate::command::Command;
 use crate::session::{Envelope, RecipientResult};
-use crate::{Error, Reply, ReplyCode, Result};
+use crate::{Error, Protocol, Reply, ReplyCode, Result};
 use email_primitives::Message;
 
 /// How long to wait for most replies, and for the message to be sent (RFC 5321
@@ -34,16 +34,6 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_mins(10);
 const BLOCK_SIZE: usize = 0x1_0000;
 /// Most lines accepted in one reply, to bound memory use.
 const MAX_REPLY_LINES: usize = 100;
-
-/// The protocol spoken by the server.
-#[expect(clippy::exhaustive_enums, reason = "there are only two protocols")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Protocol {
-    /// LMTP (RFC 2033).
-    Lmtp,
-    /// SMTP with extensions (RFC 5321).
-    Smtp,
-}
 
 struct Connection<S> {
     framed: Framed<S, CommandCodec>,
@@ -122,6 +112,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 parameters: Vec::new(),
             };
             replies.push(settle(self.command(&command.to_string()).await?));
+        }
+        if envelope.all_or_none
+            && let Some(refused) = Reply::first_refusal(&replies)
+        {
+            return Ok(everyone(refused.clone()));
         }
         // Those accepted so far still need a final reply.
         let pending: Vec<&mut Reply> = replies
@@ -350,9 +345,9 @@ mod tests {
     use bytes::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-    use super::{Protocol, deliver, dot_stuff, has_bare_cr_or_lf, parse_reply_line};
+    use super::{deliver, dot_stuff, has_bare_cr_or_lf, parse_reply_line};
     use crate::session::Envelope;
-    use crate::{Error, Result};
+    use crate::{Error, Protocol, Result};
     use email_primitives::address::OwnedReversePath;
     use email_primitives::{Domain, EmailAddress, Message};
 
@@ -363,6 +358,16 @@ mod tests {
     /// everything the client sent.
     async fn run(
         protocol: Protocol,
+        replies: &str,
+        recipients: &[&str],
+        body: &[u8],
+    ) -> (Result<Vec<String>>, String) {
+        run_with(protocol, false, replies, recipients, body).await
+    }
+
+    async fn run_with(
+        protocol: Protocol,
+        all_or_none: bool,
         replies: &str,
         recipients: &[&str],
         body: &[u8],
@@ -382,6 +387,7 @@ mod tests {
                 .collect(),
             mail_params: Vec::new(),
             origin: crate::Origin::default(),
+            all_or_none,
         };
         let raw = [b"Subject: x\r\n\r\n", body].concat();
         let message = Message::parse(&Bytes::from(raw)).expect("message");
@@ -447,6 +453,30 @@ mod tests {
         );
     }
 
+    /// If the message has to go to everyone or nobody, one refusal is enough to
+    /// stop it from being sent.
+    #[tokio::test]
+    async fn all_or_none() {
+        let recipients = ["b@example.org", "c@example.org", "d@example.org"];
+        for (replies, expected) in [
+            ("250 OK\r\n550 No\r\n450 Later\r\n", "450 Later"),
+            ("250 OK\r\n550 No\r\n551 Moved\r\n", "550 No"),
+            (
+                "250 OK\r\n250 OK\r\n250 OK\r\n354 Go\r\n250 Queued\r\n",
+                "250 Queued",
+            ),
+        ] {
+            let replies = format!("{HELLO}250 OK\r\n{replies}");
+            let (result, sent) =
+                run_with(Protocol::Smtp, true, &replies, &recipients, b"hi\r\n").await;
+            assert_eq!(
+                result.expect("replies"),
+                recipients.map(|recipient| format!("{recipient} {expected}"))
+            );
+            assert_eq!(sent.contains("DATA"), expected.starts_with("250"), "{sent}");
+        }
+    }
+
     /// RFC 2033 §4.2: losing the connection part way through the final replies
     /// only affects the recipients who hadn't had theirs.
     #[tokio::test]
@@ -488,6 +518,7 @@ mod tests {
             recipients: Vec::new(),
             mail_params: Vec::new(),
             origin: crate::Origin::default(),
+            all_or_none: false,
         };
         let message = Message::parse(&Bytes::from_static(b"\r\n")).expect("message");
         let error = deliver(client, Protocol::Smtp, "mx", &envelope, &message)
