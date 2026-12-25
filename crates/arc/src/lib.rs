@@ -2,69 +2,32 @@
 //!
 //! # Purpose
 //!
-//! ARC solves a specific problem with DKIM: when a message passes through an
-//! intermediary (e.g. a mailing list server) that modifies the message
-//! (changing the `From:` display name, adding a footer, re-wrapping lines),
-//! the original DKIM signature becomes invalid. ARC allows the intermediary to
-//! record the authentication state it observed and sign that record, so that
-//! subsequent receivers can trust the intermediary's assertion.
+//! When a message passes through an intermediary that changes it, such as a
+//! mailing list, the original DKIM signature becomes invalid. ARC allows the
+//! intermediary to record the authentication results that it observed and sign
+//! that record, so that later receivers can rely on it if they trust the
+//! intermediary.
 //!
 //! # ARC header fields
 //!
-//! Each participating intermediary ("ARC Participating Forwarder", APF) adds
-//! a set of three header fields, called an **ARC Set**, identified by an
-//! instance number `i` starting at 1 and incrementing at each hop:
+//! Each participating intermediary adds a set of three header fields, called an
+//! **ARC Set**, identified by an instance number `i` starting at 1 and
+//! incrementing at each hop:
 //!
-//! | Header (abbr) | Key tags | Purpose |
-//! |---------------|----------|---------|
-//! | ARC-Authentication-Results (AAR) | `i=`, `authserv-id=` | Auth results at this hop |
-//! | ARC-Message-Signature (AMS) | `i=`, DKIM-Signature tags | Message signature at this hop |
-//! | ARC-Seal (AS) | `i=`, `cv=`, algorithm | Seals the full ARC chain |
+//! | Header (abbr) | Purpose |
+//! |---------------|---------|
+//! | ARC-Authentication-Results (AAR) | Authentication results at this hop |
+//! | ARC-Message-Signature (AMS) | Signature of the message, like DKIM's |
+//! | ARC-Seal (AS) | Signature of all the ARC header fields so far |
 //!
-//! The header ordering requirement (RFC 8617 §5.1): ARC-Authentication-Results
-//! MUST be added before ARC-Message-Signature, which MUST be added before
-//! ARC-Seal.
-//!
-//! # Chain validation (RFC 8617 §6)
-//!
-//! 1. Collect all `ARC-Seal`, `ARC-Message-Signature`, and
-//!    `ARC-Authentication-Results` headers. Group by `i=` into ARC Sets.
-//! 2. Verify instance numbers are contiguous from 1 to the highest `i`.
-//! 3. Verify the `ARC-Message-Signature` with `i=1` (oldest hop).
-//! 4. Verify each `ARC-Seal` in ascending order of `i`.
-//! 5. The chain validation result (`cv=`) is:
-//!    - `none` – no ARC headers present.
-//!    - `pass` – all seals and the oldest AMS verify.
-//!    - `fail` – any seal fails, or the oldest AMS fails.
-//!
-//! The `cv=` tag in each `ARC-Seal` records the chain state **before** this
-//! hop signed. The first hop always sets `cv=none`; subsequent hops set
-//! `cv=pass` if the chain was passing or `cv=fail` if it was already broken.
-//!
-//! # Signing (RFC 8617 §5)
-//!
-//! When an APF receives a message and wants to add ARC:
-//!
-//! 1. Determine the next instance number `i` (1 plus the highest existing, or 1).
-//! 2. Evaluate authentication results: run/collect SPF, DKIM, DMARC, and the
-//!    existing ARC chain validation.
-//! 3. Add `ARC-Authentication-Results: i=<i>; <authserv-id>; <results>`.
-//! 4. Compute and add `ARC-Message-Signature: i=<i>; ...` (like DKIM signing,
-//!    but MUST include the new AAR in `h=`).
-//! 5. Compute and add `ARC-Seal: i=<i>; cv=<chain-result>; ...`, which covers
-//!    all ARC headers from all instances (§5.1.1).
-//!
-//! # Limits
-//!
-//! RFC 8617 §5.1.1.3: the maximum instance number is 50. If `i` would exceed
-//! 50, the APF MUST NOT add ARC headers.
+//! A set can be added to a chain that has failed (`cv=fail`), but then no more
+//! can follow.
 //!
 //! [RFC 8617]: https://www.rfc-editor.org/rfc/rfc8617
 //!
 //! # Module layout
 //!
-//! - [`headers`] – typed representations of ARC-Seal, ARC-Message-Signature,
-//!   and ARC-Authentication-Results.
+//! - [`headers`] – the ARC header fields.
 //! - [`chain`] – chain validation logic.
 //! - [`seal`] – signing: construct and add an ARC set.
 
@@ -72,52 +35,40 @@ pub mod chain;
 pub mod headers;
 pub mod seal;
 
-pub use chain::{ArcChainResult, ChainValidator};
-pub use headers::{ArcMessageSignature, ArcSeal, ArcSet, AuthenticationResults};
+pub use chain::{ChainValidation, ChainValidator};
+pub use headers::{ArcSeal, ArcSet, ChainStatus};
 pub use seal::{ArcSigner, SealRequest};
 
 use thiserror::Error;
 
-/// Maximum ARC instance number (RFC 8617 §5.1.1.3).
+/// Maximum ARC instance number (RFC 8617 §4.2.1).
 pub const MAX_INSTANCE: u32 = 50;
 
 /// Errors that can arise during ARC processing.
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum Error {
-    /// An ARC header field could not be parsed.
-    #[error("ARC header parse error: {0}")]
-    HeaderParse(String),
+    /// The ARC header fields don't make up a chain.
+    #[error("invalid ARC chain: {0}")]
+    Structure(String),
 
-    /// An ARC-Seal or ARC-Message-Signature failed to verify.
-    #[error("ARC verification failed at i={instance}: {reason}")]
-    VerificationFailed {
-        /// The instance number where verification failed.
+    /// An `ARC-Seal` isn't valid.
+    #[error("ARC-Seal {instance}: {source}")]
+    Seal {
+        /// The instance number of the seal.
         instance: u32,
-        /// Human-readable reason.
-        reason: String,
+        /// What is wrong with it.
+        source: dkim::Error,
     },
 
-    /// Instance numbers in the ARC headers are not contiguous.
-    #[error("ARC instance numbers are not contiguous (found i={found}, expected i={expected})")]
-    InstanceGap {
-        /// The next expected instance.
-        expected: u32,
-        /// The next found instance.
-        found: u32,
+    /// The newest `ARC-Message-Signature` isn't valid.
+    #[error("ARC-Message-Signature {instance}: {source}")]
+    MessageSignature {
+        /// The instance number of the signature.
+        instance: u32,
+        /// What is wrong with it.
+        source: dkim::Error,
     },
-
-    /// The instance number would exceed the maximum of 50.
-    #[error("ARC instance limit exceeded (i={0} > 50)")]
-    InstanceLimitExceeded(u32),
-
-    /// A DNS lookup failed.
-    #[error("DNS error: {0}")]
-    Dns(#[from] dkim::Error),
-
-    /// An error from the email-primitives layer.
-    #[error("email primitive error: {0}")]
-    Primitive(#[from] email_primitives::Error),
 }
 
 /// Convenience `Result` alias.

@@ -233,7 +233,6 @@ impl DkimSignature {
     /// [`Error::InvalidTag`] for malformed values.
     pub fn parse(value: &str) -> Result<Self> {
         let tags = TagList::parse(value)?;
-
         let v = tags.get("v").ok_or(Error::MissingTag("v"))?;
         if v != "1" {
             return Err(Error::InvalidTag {
@@ -241,12 +240,21 @@ impl DkimSignature {
                 reason: format!("expected 1, got {v:?}"),
             });
         }
+        Self::from_tags(&tags)
+    }
 
+    /// Interpret tags other than `v=`, which only DKIM has. ARC shares the rest
+    /// (RFC 8617 §4.1.2), except that it gives `i=` another meaning.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`DkimSignature::parse`].
+    pub fn from_tags(tags: &TagList) -> Result<Self> {
         let algorithm = Algorithm::parse(tags.get("a").ok_or(Error::MissingTag("a"))?)?;
 
         // RFC 6376 §3.5: b= and bh= are base64; FWS may appear within the value
-        let signature = decode_b64("b", tags.get("b").ok_or(Error::MissingTag("b"))?)?;
-        let body_hash = decode_b64("bh", tags.get("bh").ok_or(Error::MissingTag("bh"))?)?;
+        let signature = decode_base64("b", tags.get("b").ok_or(Error::MissingTag("b"))?)?;
+        let body_hash = decode_base64("bh", tags.get("bh").ok_or(Error::MissingTag("bh"))?)?;
 
         let canonicalization = tags
             .get("c")
@@ -389,7 +397,12 @@ pub fn without_signature(value: &str) -> String {
     tags.join(";")
 }
 
-fn decode_b64(tag: &'static str, value: &str) -> Result<Vec<u8>> {
+/// Decode the value of a tag, in which there may be whitespace.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidTag`] if it isn't valid base64.
+pub fn decode_base64(tag: &'static str, value: &str) -> Result<Vec<u8>> {
     let stripped: String = value.chars().filter(|c| !c.is_whitespace()).collect();
     base64::engine::general_purpose::STANDARD
         .decode(stripped)

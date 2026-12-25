@@ -43,8 +43,8 @@ use tracing::warn;
 use crate::canonicalize::{
     body_hash, canonicalize_body, canonicalize_header, canonicalize_headers,
 };
-use crate::dns::{DkimDnsRecord, DkimResolver, DnsFlag, KeyType};
-use crate::signature::{Algorithm, DkimSignature, without_signature};
+use crate::dns::{DkimDnsRecord, DkimResolver, DnsFlag};
+use crate::signature::{DkimSignature, without_signature};
 use crate::{Error, Result};
 
 /// Most signatures checked in one message. Each needs a DNS query and a pass over
@@ -230,7 +230,22 @@ impl Verifier {
         results
     }
 
-    async fn verify_signature(
+    /// Where this verifier gets its keys from.
+    #[must_use]
+    pub const fn resolver(&self) -> &DkimResolver {
+        &self.resolver
+    }
+
+    /// Verify one signature. An `ARC-Message-Signature` will do too, once its
+    /// `i=` has been removed.
+    ///
+    /// `header` is the one in `message` that `signature` was parsed from.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever is wrong with the signature. In particular,
+    /// [`Error::PartialBody`] is for a signature that is otherwise valid.
+    pub async fn verify_signature(
         &self,
         signature: &DkimSignature,
         header: &Header,
@@ -305,16 +320,7 @@ fn auid_domain(signature: &DkimSignature) -> Result<Option<Domain>> {
 
 /// Check that the key may be used with this signature (RFC 6376 §3.6.1).
 fn check_key(signature: &DkimSignature, record: &DkimDnsRecord) -> Result<()> {
-    let expected = match signature.algorithm {
-        Algorithm::RsaSha256 => KeyType::Rsa,
-        Algorithm::Ed25519Sha256 => KeyType::Ed25519,
-    };
-    if record.key_type != expected {
-        return Err(Error::InvalidTag {
-            tag: "a",
-            reason: "doesn't match the type of the key".to_owned(),
-        });
-    }
+    record.check_algorithm(signature.algorithm)?;
     if record.flags.contains(&DnsFlag::StrictSubdomains)
         && auid_domain(signature)?.is_some_and(|domain| domain != signature.domain)
     {

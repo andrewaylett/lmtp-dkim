@@ -48,6 +48,7 @@ use hickory_resolver::proto::rr::{Name, RData, Record};
 use crate::Error;
 use crate::Result;
 use crate::key::PublicKey;
+use crate::signature::Algorithm;
 use crate::tag_list::TagList;
 
 /// A parsed DKIM DNS record.
@@ -160,6 +161,25 @@ impl DkimDnsRecord {
             public_key_bytes,
             flags,
         })
+    }
+
+    /// Check that the key is of the type that `algorithm` needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::InvalidTag`] if it isn't.
+    pub fn check_algorithm(&self, algorithm: Algorithm) -> Result<()> {
+        let expected = match algorithm {
+            Algorithm::RsaSha256 => KeyType::Rsa,
+            Algorithm::Ed25519Sha256 => KeyType::Ed25519,
+        };
+        if self.key_type != expected {
+            return Err(Error::InvalidTag {
+                tag: "a",
+                reason: "doesn't match the type of the key".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Convert the record into a usable [`PublicKey`].
