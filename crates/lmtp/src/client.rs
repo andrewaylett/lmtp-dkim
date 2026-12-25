@@ -347,11 +347,14 @@ mod tests {
 
     use super::{deliver, dot_stuff, has_bare_cr_or_lf, parse_reply_line};
     use crate::session::Envelope;
-    use crate::{Error, Protocol, Result};
-    use email_primitives::address::OwnedReversePath;
-    use email_primitives::{Domain, EmailAddress, Message};
+    use crate::{Error, Path, Protocol, Result};
+    use email_primitives::Message;
 
     const HELLO: &str = "220 relay ready\r\n250-relay\r\n250-SIZE 1000\r\n250 8bitmime\r\n";
+
+    fn path(input: &str) -> Path {
+        Path::parse(input).expect("path").0
+    }
 
     /// Run one transaction with a server that has already sent `replies` and
     /// then closed its side. Returns the replies for each recipient, and
@@ -377,14 +380,9 @@ mod tests {
         server.shutdown().await.expect("shutdown");
 
         let envelope = Envelope {
-            client_domain: Domain::parse("client.example.com").expect("domain"),
-            sender: OwnedReversePath::Address(
-                EmailAddress::parse("alice@example.com").expect("sender"),
-            ),
-            recipients: recipients
-                .iter()
-                .map(|r| EmailAddress::parse(r).expect("recipient"))
-                .collect(),
+            client_domain: "client.example.com".to_owned(),
+            sender: path("<alice@example.com>"),
+            recipients: recipients.iter().map(|recipient| path(recipient)).collect(),
             mail_params: Vec::new(),
             origin: crate::Origin::default(),
             all_or_none,
@@ -396,7 +394,11 @@ mod tests {
             .map(|results| {
                 results
                     .into_iter()
-                    .map(|r| format!("{} {} {}", r.recipient, r.reply.code, r.reply.lines[0]))
+                    .map(|r| {
+                        let recipient = r.recipient.to_string();
+                        let recipient = recipient.trim_matches(['<', '>']);
+                        format!("{recipient} {} {}", r.reply.code, r.reply.lines[0])
+                    })
                     .collect()
             });
         let mut sent = Vec::new();
@@ -513,8 +515,8 @@ mod tests {
     async fn silent_server_times_out() {
         let (client, _server) = duplex(1024);
         let envelope = Envelope {
-            client_domain: Domain::parse("client.example.com").expect("domain"),
-            sender: OwnedReversePath::Null,
+            client_domain: "client.example.com".to_owned(),
+            sender: path("<>"),
             recipients: Vec::new(),
             mail_params: Vec::new(),
             origin: crate::Origin::default(),

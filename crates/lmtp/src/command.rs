@@ -26,10 +26,7 @@
 //! keywords. Recognised parameters include `SIZE=<n>` and `BODY=8BITMIME`.
 
 use crate::xforward::{self, Attribute};
-use crate::{Error, Result};
-use email_primitives::EmailAddress;
-use email_primitives::address::Domain;
-use email_primitives::address::OwnedReversePath;
+use crate::{Error, Path, Result};
 
 /// A parsed LMTP client command.
 #[non_exhaustive]
@@ -42,7 +39,7 @@ pub enum Command {
     /// `250-` continuation lines and a final `250 ` line.
     Lhlo {
         /// The domain or address literal the client claims to be.
-        client_domain: Domain,
+        client_domain: String,
     },
 
     /// `EHLO <domain>`
@@ -50,7 +47,7 @@ pub enum Command {
     /// The SMTP equivalent of `LHLO` (RFC 5321 section 4.1.1.1).
     Ehlo {
         /// The domain the client claims to be.
-        client_domain: Domain,
+        client_domain: String,
     },
 
     /// `HELO <domain>`
@@ -58,7 +55,7 @@ pub enum Command {
     /// Like `EHLO`, but from a client that doesn't know about extensions.
     Helo {
         /// The domain the client claims to be.
-        client_domain: Domain,
+        client_domain: String,
     },
 
     /// `MAIL FROM:<reverse-path> [SP mail-parameters]`
@@ -71,7 +68,7 @@ pub enum Command {
     /// - `BODY=7BIT | 8BITMIME | BINARYMIME` – message body encoding.
     Mail {
         /// The sender's reverse-path.
-        from: OwnedReversePath,
+        from: Path,
         /// Optional ESMTP mail parameters.
         parameters: Vec<MailParam>,
     },
@@ -83,7 +80,7 @@ pub enum Command {
     /// is completed (the key LMTP difference from SMTP).
     Rcpt {
         /// The recipient address.
-        to: EmailAddress,
+        to: Path,
         /// Optional ESMTP recipient parameters.
         parameters: Vec<RcptParam>,
     },
@@ -142,9 +139,10 @@ impl Command {
     ///
     /// Returns [`Error::BadCommand`] if the line cannot be parsed as a
     /// valid LMTP command, or [`Error::BadParameter`] if the command is known
-    /// but its parameters are malformed. Only `XFORWARD` makes that distinction.
+    /// but its parameters are malformed.
     pub fn parse(line: &str) -> Result<Self> {
         let bad = || Error::BadCommand(line.to_owned());
+        let bad_parameter = || Error::BadParameter(line.to_owned());
 
         // Split verb from rest; verb is case-insensitive (RFC 5321 §2.4).
         let (verb, rest) = match line.find(|c: char| c.is_ascii_whitespace()) {
@@ -154,31 +152,30 @@ impl Command {
 
         match verb.to_ascii_uppercase().as_str() {
             "LHLO" => {
-                let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
+                let client_domain = parse_domain(rest).ok_or_else(bad)?;
                 Ok(Self::Lhlo { client_domain })
             }
             "EHLO" => {
-                let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
+                let client_domain = parse_domain(rest).ok_or_else(bad)?;
                 Ok(Self::Ehlo { client_domain })
             }
             "HELO" => {
-                let client_domain = Domain::parse(rest).map_err(|_domain_err| bad())?;
+                let client_domain = parse_domain(rest).ok_or_else(bad)?;
                 Ok(Self::Helo { client_domain })
             }
             "MAIL" => {
                 // RFC 5321 §4.1.1.2: MAIL FROM:<reverse-path> [SP params]
                 let rest = rest.strip_prefix_ci("FROM:").ok_or_else(bad)?;
-                let (path_str, param_str) = split_path(rest);
-                let from = parse_reverse_path(path_str).ok_or_else(bad)?;
+                let (from, param_str) = Path::parse(rest.trim_start()).ok_or_else(bad_parameter)?;
                 let parameters = parse_mail_params(param_str);
                 Ok(Self::Mail { from, parameters })
             }
             "RCPT" => {
                 // RFC 5321 §4.1.1.3: RCPT TO:<forward-path> [SP params]
                 let rest = rest.strip_prefix_ci("TO:").ok_or_else(bad)?;
-                let (path_str, param_str) = split_path(rest);
-                let addr_str = path_str.trim_matches(|c| c == '<' || c == '>');
-                let to = EmailAddress::parse(addr_str).map_err(|_addr_err| bad())?;
+                let (to, param_str) = Path::parse(rest.trim_start())
+                    .filter(|(to, _)| !to.is_null())
+                    .ok_or_else(bad_parameter)?;
                 let parameters = parse_rcpt_params(param_str);
                 Ok(Self::Rcpt { to, parameters })
             }
@@ -190,8 +187,7 @@ impl Command {
             }),
             "QUIT" => Ok(Self::Quit),
             "XFORWARD" => {
-                let attributes =
-                    xforward::parse(rest).ok_or_else(|| Error::BadParameter(line.to_owned()))?;
+                let attributes = xforward::parse(rest).ok_or_else(bad_parameter)?;
                 Ok(Self::Xforward { attributes })
             }
             _ => Err(bad()),
@@ -206,7 +202,7 @@ impl std::fmt::Display for Command {
             Self::Ehlo { client_domain } => write!(f, "EHLO {client_domain}"),
             Self::Helo { client_domain } => write!(f, "HELO {client_domain}"),
             Self::Mail { from, .. } => write!(f, "MAIL FROM:{from}"),
-            Self::Rcpt { to, .. } => write!(f, "RCPT TO:<{to}>"),
+            Self::Rcpt { to, .. } => write!(f, "RCPT TO:{to}"),
             Self::Data => f.write_str("DATA"),
             Self::Rset => f.write_str("RSET"),
             Self::Noop => f.write_str("NOOP"),
@@ -253,33 +249,13 @@ impl StripPrefixCi for str {
     }
 }
 
-/// Split a `<path>` from any trailing SP+params, returning (path, params).
-fn split_path(s: &str) -> (&str, &str) {
-    if let Some(rest) = s.strip_prefix('<') {
-        // Angle-bracket delimited: find the closing '>'.
-        if let Some(close) = rest.find('>') {
-            let path = &s[..close + 2]; // include < and >
-            let params = rest[close + 1..].trim_start();
-            return (path, params);
-        }
-    }
-    // No angle brackets: path is everything up to first space.
-    match s.find(|c: char| c.is_ascii_whitespace()) {
-        Some(i) => (&s[..i], s[i + 1..].trim_start()),
-        None => (s, ""),
-    }
-}
-
-/// Parse a reverse-path string (`<>`, `<addr>`, or bare `addr`).
-fn parse_reverse_path(s: &str) -> Option<OwnedReversePath> {
-    let inner = s.trim();
-    if inner == "<>" {
-        return Some(OwnedReversePath::Null);
-    }
-    let addr_str = inner.trim_matches(|c| c == '<' || c == '>');
-    EmailAddress::parse(addr_str)
-        .ok()
-        .map(OwnedReversePath::Address)
+/// Parse the domain or address literal that a client introduces itself by.
+///
+/// We only record this, so it doesn't matter whether it's a valid domain.
+fn parse_domain(s: &str) -> Option<String> {
+    let domain = s.trim_end();
+    let valid = !domain.is_empty() && !domain.contains(|c: char| c.is_control() || c == ' ');
+    valid.then(|| domain.to_owned())
 }
 
 /// Parse ESMTP parameters from the remainder after the path (RFC 5321 §4.1.2).
@@ -310,9 +286,8 @@ fn parse_rcpt_params(s: &str) -> Vec<RcptParam> {
 
 #[cfg(test)]
 mod tests {
-    use email_primitives::address::OwnedReversePath;
-
     use super::{Command, MailParam};
+    use crate::Error;
 
     /// RFC 2033 §4.1: LHLO identifies the client.
     #[test]
@@ -328,30 +303,19 @@ mod tests {
         assert!(matches!(cmd, Command::Lhlo { .. }));
     }
 
-    /// RFC 5321 §4.1.1.2: MAIL FROM with null reverse-path.
+    /// RFC 5321 §4.1.1.2: MAIL FROM with an address or the null reverse-path.
+    /// Some clients add a space that shouldn't be there.
     #[test]
-    fn parse_mail_from_null() {
-        let cmd = Command::parse("MAIL FROM:<>").expect("null path");
-        assert!(matches!(
-            cmd,
-            Command::Mail {
-                from: OwnedReversePath::Null,
-                ..
-            }
-        ));
-    }
-
-    /// RFC 5321 §4.1.1.2: MAIL FROM with an address.
-    #[test]
-    fn parse_mail_from_addr() {
-        let cmd = Command::parse("MAIL FROM:<user@example.com>").expect("addr path");
-        assert!(matches!(
-            cmd,
-            Command::Mail {
-                from: OwnedReversePath::Address(_),
-                ..
-            }
-        ));
+    fn parse_mail_from() {
+        for path in ["<>", "<user@example.com>", " <user@example.com>"] {
+            let command = Command::parse(&format!("MAIL FROM:{path}")).expect(path);
+            let Command::Mail { from, .. } = command else {
+                unreachable!("MAIL FROM always produces the Mail variant");
+            };
+            assert_eq!(from.to_string(), path.trim_start());
+        }
+        let error = Command::parse("MAIL FROM:").expect_err("no path");
+        assert!(matches!(error, Error::BadParameter(_)), "got {error:?}");
     }
 
     /// RFC 1870: SIZE parameter is parsed and converted to u64.
@@ -369,6 +333,25 @@ mod tests {
     fn parse_rcpt_to() {
         let cmd = Command::parse("RCPT TO:<user@example.com>").expect("rcpt to");
         assert!(matches!(cmd, Command::Rcpt { .. }));
+    }
+
+    /// RFC 5321 §4.1.1.3: a recipient can't be the null path.
+    #[test]
+    fn parse_rcpt_to_null_rejected() {
+        let error = Command::parse("RCPT TO:<>").expect_err("null path");
+        assert!(matches!(error, Error::BadParameter(_)), "got {error:?}");
+    }
+
+    /// RFC 5321 §4.1.3: a client without a name gives its address.
+    #[test]
+    fn parse_hello_names() {
+        for name in ["[192.0.2.1]", "[IPv6:2001:db8::1]", "foo_bar"] {
+            let command = Command::parse(&format!("LHLO {name}")).expect(name);
+            assert_eq!(command.to_string(), format!("LHLO {name}"));
+        }
+        for bad in ["", "a b", "a\rb"] {
+            Command::parse(&format!("LHLO {bad}")).expect_err(bad);
+        }
     }
 
     /// RFC 5321 §4.1.1.4: DATA requires no arguments.
