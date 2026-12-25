@@ -23,6 +23,7 @@ crates/
   lmtp/                         async LMTP protocol (RFC 2033)
   dkim/                         DKIM signing + verification (RFC 6376, RFC 8463)
   arc/                          ARC chain sealing + validation (RFC 8617)
+  spf/                          SPF evaluation (RFC 7208)
   service/                      binary: inbound and outbound pipelines
 .github/workflows/ci.yml        CI: lint, test, build
 .pre-commit-config.yaml         pre-commit hooks
@@ -153,6 +154,7 @@ comments as complete specifications.
 | `lmtp`             | RFC 2033, RFC 5321           |
 | `dkim`             | RFC 6376, RFC 8301, RFC 8463 |
 | `arc`              | RFC 8617, RFC 8601           |
+| `spf`              | RFC 7208                     |
 
 ## Testing strategy
 
