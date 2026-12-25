@@ -51,10 +51,9 @@
 //! This order ensures that when the next hop processes the message, reading
 //! headers top-to-bottom yields descending instance numbers.
 
-use email_primitives::Message;
+use email_primitives::{Message, MethodResult};
 
 use crate::Result;
-use crate::auth_results::AuthResultsValue;
 use crate::chain::ArcChainResult;
 use crate::headers::ArcSet;
 
@@ -76,7 +75,7 @@ pub struct SealRequest {
     ///
     /// These should include the DKIM, SPF, DMARC, and (if applicable) prior
     /// ARC chain validation results.
-    pub auth_results: Vec<AuthResultsValue>,
+    pub auth_results: Vec<MethodResult>,
 
     /// Header fields to include in the ARC-Message-Signature `h=` list
     /// (beyond `ARC-Authentication-Results` and `From:`, which are always

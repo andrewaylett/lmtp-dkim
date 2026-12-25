@@ -5,7 +5,7 @@
 //! # ARC-Authentication-Results (AAR)
 //!
 //! Records the authentication results this APF observed. Format is the same
-//! as RFC 7601 `Authentication-Results`, with an added `i=` instance tag:
+//! as RFC 8601 `Authentication-Results`, with an added `i=` instance tag:
 //!
 //! ```text
 //! ARC-Authentication-Results: i=1; mx.example.org;
@@ -38,9 +38,8 @@
 //!     t=1234567890; b=...
 //! ```
 
-use email_primitives::address::Domain;
+use email_primitives::{Domain, MethodResult};
 
-use crate::auth_results::AuthResultsValue;
 use crate::chain::ArcChainResult;
 use crate::{Error, Result};
 
@@ -107,7 +106,7 @@ pub struct AuthenticationResults {
     /// The authentication service identifier (hostname of this APF).
     pub authserv_id: String,
     /// The individual authentication method results.
-    pub results: Vec<AuthResultsValue>,
+    pub results: Vec<MethodResult>,
 }
 
 impl AuthenticationResults {
@@ -119,7 +118,7 @@ impl AuthenticationResults {
     pub fn parse(_value: &str) -> Result<Self> {
         todo!(
             "parse 'i=<n>;' prefix; then authserv-id; \
-             then semicolon-separated method=result pairs per RFC 7601 §2.2"
+             then semicolon-separated method=result pairs per RFC 8601 §2.2"
         )
     }
 
