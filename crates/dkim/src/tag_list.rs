@@ -111,24 +111,6 @@ impl TagList {
             .collect::<Vec<_>>()
             .join("; ")
     }
-
-    /// Return a version of the serialised form with `b=` set to the empty
-    /// string, as required when computing the hash input for the DKIM-Signature
-    /// header (RFC 6376 §3.7 step 5).
-    #[must_use]
-    pub fn with_empty_b(&self) -> String {
-        self.ordered
-            .iter()
-            .map(|(k, v)| {
-                if k == "b" {
-                    "b=".to_owned()
-                } else {
-                    format!("{k}={v}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("; ")
-    }
 }
 
 /// Trim folding whitespace only: `str::trim` would also strip Unicode spaces,
@@ -242,12 +224,5 @@ mod tests {
     fn to_string_compact() {
         let tl = TagList::parse("v=1; a=rsa-sha256").expect("valid");
         assert_eq!(tl.to_string_compact(), "v=1; a=rsa-sha256");
-    }
-
-    /// `with_empty_b` replaces only the `b=` value with an empty string.
-    #[test]
-    fn with_empty_b() {
-        let tl = TagList::parse("a=rsa-sha256; b=abc; d=example.com").expect("valid");
-        assert_eq!(tl.with_empty_b(), "a=rsa-sha256; b=; d=example.com");
     }
 }

@@ -120,6 +120,14 @@ pub enum Error {
     #[error("key decode error: {0}")]
     KeyDecode(String),
 
+    /// The message body doesn't match the hash in the signature (`bh=`).
+    #[error("body hash mismatch")]
+    BodyHashMismatch,
+
+    /// The signature covers only the start of the message body (`l=`).
+    #[error("only the first {0} bytes of the body are signed")]
+    PartialBody(u64),
+
     /// Cryptographic signature verification failed.
     #[error("signature mismatch")]
     SignatureMismatch,

@@ -9,10 +9,8 @@
 //! 2. **Headers** (RFC 5322): `From:`, `To:`, `Cc:`, `Reply-To:` etc. may
 //!    include a display name: `"Alice Example" <alice@example.com>`.
 //!
-//! DKIM (RFC 6376 section 3.5) and ARC operate on the **header** `From:`
-//! address. Specifically, the `d=` tag in a DKIM-Signature must be the same
-//! as or a parent domain of the `From:` header domain (RFC 6376 section 6.1.1,
-//! step 8).
+//! DKIM (RFC 6376 section 5.4) and ARC sign the **header** `From:` address,
+//! though the signing domain (`d=`) needn't match it.
 //!
 //! # Case sensitivity
 //!
@@ -413,14 +411,14 @@ mod rfc5321_domain {
         );
     }
 
-    /// RFC 6376 §6.1.1 step 8: exact match is parent of itself.
+    /// RFC 6376 §6.1.1: exact match is parent of itself.
     #[test]
     fn is_parent_of_self() {
         let d = Domain::parse("example.com").expect("valid domain");
         assert!(d.is_parent_of(&d.clone()));
     }
 
-    /// RFC 6376 §6.1.1 step 8: parent of a subdomain.
+    /// RFC 6376 §6.1.1: parent of a subdomain.
     #[test]
     fn is_parent_of_sub() {
         let parent = Domain::parse("example.com").expect("valid domain");
@@ -428,7 +426,7 @@ mod rfc5321_domain {
         assert!(parent.is_parent_of(&child));
     }
 
-    /// RFC 6376 §6.1.1 step 8: unrelated domain is not a parent.
+    /// RFC 6376 §6.1.1: unrelated domain is not a parent.
     #[test]
     fn not_parent_of_unrelated() {
         let d1 = Domain::parse("example.com").expect("valid domain");
@@ -436,7 +434,7 @@ mod rfc5321_domain {
         assert!(!d1.is_parent_of(&d2));
     }
 
-    /// RFC 6376 §6.1.1 step 8: suffix match must be at a label boundary.
+    /// RFC 6376 §6.1.1: suffix match must be at a label boundary.
     ///
     /// `"ample.com"` must NOT be a parent of `"example.com"`.
     #[test]

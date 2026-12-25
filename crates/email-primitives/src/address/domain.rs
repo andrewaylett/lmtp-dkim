@@ -58,8 +58,8 @@ impl Domain {
     /// Return true if `other` is the same domain or a strict subdomain of
     /// `self`.
     ///
-    /// Used in DKIM verification (RFC 6376 section 6.1.1 step 8): the
-    /// SDID (`d=`) must be the same as or a parent of the `From:` domain.
+    /// Used in DKIM verification (RFC 6376 section 6.1.1): the SDID (`d=`)
+    /// must be the same as or a parent of the domain of the AUID (`i=`).
     ///
     /// Examples:
     /// - `"example.com".is_parent_of("example.com")` → `true`
