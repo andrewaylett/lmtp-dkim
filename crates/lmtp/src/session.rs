@@ -29,6 +29,7 @@ use tracing::{error, warn};
 
 use crate::Error;
 use crate::response::ReplyCode;
+use crate::xforward::{self, Origin};
 
 /// The current state of an LMTP session.
 #[derive(Debug)]
@@ -98,6 +99,8 @@ pub struct Envelope {
     pub recipients: Vec<EmailAddress>,
     /// ESMTP parameters from the `MAIL FROM` command.
     pub mail_params: Vec<crate::command::MailParam>,
+    /// Where the message came from, if the client told us with `XFORWARD`.
+    pub origin: Origin,
 }
 
 /// Outcome of processing a single recipient's delivery.
@@ -156,6 +159,8 @@ pub struct Session<H: MessageHandler> {
     pub hostname: String,
     state: SessionState,
     handler: H,
+    /// Where the current transaction's message, or the next one's, came from.
+    origin: Origin,
 }
 
 impl<H: MessageHandler> Session<H> {
@@ -165,6 +170,7 @@ impl<H: MessageHandler> Session<H> {
             hostname: hostname.into(),
             state: SessionState::Connected,
             handler,
+            origin: Origin::default(),
         }
     }
 
@@ -174,6 +180,19 @@ impl<H: MessageHandler> Session<H> {
     /// reading any data from the client.
     pub fn greeting(&self) -> Reply {
         Reply::greeting(&self.hostname)
+    }
+
+    /// Return the reply to `LHLO`, which lists the extensions we support.
+    fn hello(&self) -> Reply {
+        Reply::multi(
+            ReplyCode::OK,
+            vec![
+                format!("{} Hello", self.hostname),
+                "8BITMIME".to_owned(),
+                "ENHANCEDSTATUSCODES".to_owned(),
+                xforward::EXTENSION.to_owned(),
+            ],
+        )
     }
 
     /// Process a parsed command from the client and return the reply.
@@ -213,6 +232,7 @@ impl<H: MessageHandler> Session<H> {
                     | SessionState::HasSender { client_domain, .. }
                     | SessionState::HasRecipients { client_domain, .. } => {
                         self.state = SessionState::Greeted { client_domain };
+                        self.origin = Origin::default();
                         Ok(Reply::ok())
                     }
                     other => {
@@ -223,6 +243,16 @@ impl<H: MessageHandler> Session<H> {
                     }
                 }
             }
+            // XFORWARD must come between LHLO and MAIL.
+            Command::Xforward { attributes } => {
+                if !matches!(self.state, SessionState::Greeted { .. }) {
+                    return Err(Error::OutOfSequence(
+                        "XFORWARD not valid in current state".into(),
+                    ));
+                }
+                self.origin.update(attributes);
+                Ok(Reply::ok())
+            }
             command => self.dispatch_command(command),
         }
     }
@@ -232,17 +262,9 @@ impl<H: MessageHandler> Session<H> {
     fn dispatch_command(&mut self, command: Command) -> Result<Reply> {
         let state = std::mem::replace(&mut self.state, SessionState::Invalid);
         let (state, response) = match (state, command) {
-            (SessionState::Connected, Command::Lhlo { client_domain }) => (
-                SessionState::Greeted { client_domain },
-                Ok(Reply::multi(
-                    ReplyCode::OK,
-                    vec![
-                        format!("{} Hello", self.hostname),
-                        "8BITMIME".to_owned(),
-                        "ENHANCEDSTATUSCODES".to_owned(),
-                    ],
-                )),
-            ),
+            (SessionState::Connected, Command::Lhlo { client_domain }) => {
+                (SessionState::Greeted { client_domain }, Ok(self.hello()))
+            }
             (state @ SessionState::Connected, _) => (
                 state,
                 Err(Error::OutOfSequence(
@@ -370,6 +392,7 @@ impl<H: MessageHandler> Session<H> {
         self.state = SessionState::Greeted {
             client_domain: client_domain.clone(),
         };
+        let origin = std::mem::take(&mut self.origin);
         let everyone = |reply| vec![reply; recipients.len()];
 
         let message = match Message::parse(&raw) {
@@ -391,6 +414,7 @@ impl<H: MessageHandler> Session<H> {
             sender,
             recipients,
             mail_params,
+            origin,
         };
         match self.handler.handle(envelope, message).await {
             Ok(results) => Ok(results.into_iter().map(|r| r.reply).collect()),
@@ -404,10 +428,12 @@ impl<H: MessageHandler> Session<H> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use bytes::Bytes;
 
     use super::{Envelope, MessageHandler, RecipientResult, Session};
-    use crate::{Command, Error, Reply, ReplyCode, Result};
+    use crate::{Command, Error, Origin, Reply, ReplyCode, Result};
     use email_primitives::{EmailAddress, Message};
 
     #[derive(Clone)]
@@ -444,6 +470,24 @@ mod tests {
         )]
         async fn handle(&self, _: Envelope, _: Message) -> Result<Vec<RecipientResult>> {
             Err(Error::OutOfSequence("handler failed".into()))
+        }
+    }
+
+    /// Records the origin of each message.
+    #[derive(Clone, Default)]
+    struct OriginHandler {
+        origins: Arc<Mutex<Vec<Origin>>>,
+    }
+
+    impl MessageHandler for OriginHandler {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the trait method is async; this test handler has nothing to await"
+        )]
+        async fn handle(&self, envelope: Envelope, _: Message) -> Result<Vec<RecipientResult>> {
+            let mut origins = self.origins.lock().expect("not poisoned");
+            origins.push(envelope.origin);
+            Ok(Vec::new())
         }
     }
 
@@ -489,6 +533,38 @@ mod tests {
         let replies = receive(NoopHandler, b"not a header\r\n\r\n").await;
         let codes: Vec<_> = replies.iter().map(|r| r.code).collect();
         assert_eq!(codes, [ReplyCode::TRANSACTION_FAILED; 2]);
+    }
+
+    /// `XFORWARD_README`: the attributes apply to one transaction, whether it's
+    /// completed or reset.
+    #[tokio::test]
+    async fn origin_applies_to_one_transaction() {
+        const TRANSACTION: [&str; 3] = ["MAIL FROM:<>", "RCPT TO:<bob@example.com>", "DATA"];
+        let handler = OriginHandler::default();
+        let mut s = Session::new("mx.example.com", handler.clone());
+        for lines in [
+            &[
+                "LHLO client",
+                "XFORWARD ADDR=192.0.2.1",
+                "XFORWARD HELO=mail",
+            ][..],
+            &[],
+            &["XFORWARD ADDR=192.0.2.2", "RSET"],
+        ] {
+            for line in lines.iter().chain(&TRANSACTION) {
+                let command = Command::parse(line).expect("valid command");
+                s.handle_command(command).await.expect("accepted");
+            }
+            s.receive_data(Bytes::from_static(b"Subject: x\r\n\r\n"))
+                .await
+                .expect("replies");
+        }
+        let first = Origin {
+            address: "192.0.2.1".parse().ok(),
+            helo: Some("mail".to_owned()),
+        };
+        let origins = handler.origins.lock().expect("not poisoned");
+        assert_eq!(*origins, [first, Origin::default(), Origin::default()]);
     }
 
     /// The outcome is recorded against the recipient it was given for.

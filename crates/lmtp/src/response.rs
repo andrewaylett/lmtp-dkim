@@ -213,6 +213,15 @@ impl Reply {
         )
     }
 
+    /// `501 Syntax error in parameters`
+    #[must_use]
+    pub fn parameter_error() -> Self {
+        Self::new(
+            ReplyCode::PARAM_SYNTAX_ERROR,
+            "5.5.4 Syntax error in parameters",
+        )
+    }
+
     /// `503 Bad sequence of commands`
     #[must_use]
     pub fn bad_sequence() -> Self {

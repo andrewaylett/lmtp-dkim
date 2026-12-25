@@ -16,6 +16,7 @@
 //! | `NOOP`  | RFC 5321 §4.1.1.9 | No-op, keep connection alive |
 //! | `VRFY`  | RFC 5321 §4.1.1.6 | Verify an address (may be stubbed) |
 //! | `QUIT`  | RFC 5321 §4.1.1.10 | Close connection |
+//! | `XFORWARD` | [`xforward`] | Describe the original client |
 //!
 //! # Parameters
 //!
@@ -23,6 +24,7 @@
 //! address (RFC 5321 section 4.1.2). Parameters are key=value pairs or bare
 //! keywords. Recognised parameters include `SIZE=<n>` and `BODY=8BITMIME`.
 
+use crate::xforward::{self, Attribute};
 use crate::{Error, Result};
 use email_primitives::EmailAddress;
 use email_primitives::address::Domain;
@@ -103,6 +105,15 @@ pub enum Command {
     /// Requests graceful shutdown. The server responds `221` and closes the
     /// connection.
     Quit,
+
+    /// `XFORWARD 1*(SP <name>=<value>)`
+    ///
+    /// Describes the client that the next message originally came from. See
+    /// [`xforward`].
+    Xforward {
+        /// The attributes given.
+        attributes: Vec<Attribute>,
+    },
 }
 
 impl Command {
@@ -113,7 +124,8 @@ impl Command {
     /// # Errors
     ///
     /// Returns [`Error::BadCommand`] if the line cannot be parsed as a
-    /// valid LMTP command.
+    /// valid LMTP command, or [`Error::BadParameter`] if the command is known
+    /// but its parameters are malformed. Only `XFORWARD` makes that distinction.
     pub fn parse(line: &str) -> Result<Self> {
         let bad = || Error::BadCommand(line.to_owned());
 
@@ -152,6 +164,11 @@ impl Command {
                 query: rest.to_owned(),
             }),
             "QUIT" => Ok(Self::Quit),
+            "XFORWARD" => {
+                let attributes =
+                    xforward::parse(rest).ok_or_else(|| Error::BadParameter(line.to_owned()))?;
+                Ok(Self::Xforward { attributes })
+            }
             // RFC 2033 §4.1: HELO and EHLO are not valid in LMTP; all other verbs are unknown.
             _ => Err(bad()),
         }
@@ -169,6 +186,7 @@ impl std::fmt::Display for Command {
             Self::Noop => f.write_str("NOOP"),
             Self::Vrfy { query } => write!(f, "VRFY {query}"),
             Self::Quit => f.write_str("QUIT"),
+            Self::Xforward { .. } => f.write_str("XFORWARD"),
         }
     }
 }

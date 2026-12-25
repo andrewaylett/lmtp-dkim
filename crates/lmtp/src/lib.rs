@@ -52,6 +52,7 @@
 //!   Not planned for initial implementation.
 //! - `ENHANCEDSTATUSCODES` (RFC 2034) – structured status codes like `2.1.0`.
 //! - `SIZE` (RFC 1870) – advertise maximum accepted message size.
+//! - `XFORWARD` ([`xforward`]) – be told where the message came from.
 //!
 //! [RFC 2033]: https://www.rfc-editor.org/rfc/rfc2033
 //! [RFC 5321]: https://www.rfc-editor.org/rfc/rfc5321
@@ -72,11 +73,13 @@ pub mod command;
 pub mod response;
 pub mod server;
 pub mod session;
+pub mod xforward;
 
 pub use command::Command;
 pub use response::{Reply, ReplyCode};
 pub use server::{Server, ServerConfig};
 pub use session::Session;
+pub use xforward::Origin;
 
 use thiserror::Error;
 
@@ -91,6 +94,10 @@ pub enum Error {
     /// A command received from the client could not be parsed.
     #[error("unrecognised or malformed command: {0:?}")]
     BadCommand(String),
+
+    /// A command's parameters could not be parsed.
+    #[error("malformed parameters: {0:?}")]
+    BadParameter(String),
 
     /// A command arrived that is not valid in the current session state.
     ///
