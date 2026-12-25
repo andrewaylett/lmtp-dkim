@@ -53,6 +53,7 @@ crates/
 ├── lmtp/               Async LMTP and SMTP server (RFC 2033, RFC 5321)
 ├── dkim/               DKIM signing and verification (RFC 6376, RFC 8463)
 ├── arc/                ARC chain validation and sealing (RFC 8617)
+├── spf/                SPF evaluation (RFC 7208)
 └── service/            Binary: wires the above into inbound/outbound pipelines
 ```
 

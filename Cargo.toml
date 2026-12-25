@@ -5,6 +5,7 @@ members = [
     "crates/lmtp",
     "crates/dkim",
     "crates/arc",
+    "crates/spf",
     "crates/service", "tools/cargo-bin",
 ]
 
