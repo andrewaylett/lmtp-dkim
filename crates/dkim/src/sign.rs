@@ -53,8 +53,8 @@ use email_primitives::address::Domain;
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct SignRequest {
-    /// `d=` – the signing domain. Must be the same as or a parent of the
-    /// `From:` header domain (RFC 6376 §6.1.1 step 8).
+    /// `d=` – the signing domain. For DMARC it has to match the domain in
+    /// `From:`, but DKIM itself doesn't mind.
     pub domain: Domain,
 
     /// `s=` – selector.

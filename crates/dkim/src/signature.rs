@@ -23,8 +23,8 @@
 //! # Requirement on `From:`
 //!
 //! Every DKIM-Signature MUST include `From:` in `h=` (RFC 6376 §5.4).
-//! The `d=` domain must be the same as or a parent of the `From:` header
-//! domain (RFC 6376 §6.1.1 step 8).
+//! The `d=` domain needn't have anything to do with the domain in `From:`.
+//! Requiring that is a matter for DMARC.
 
 use base64::Engine as _;
 use email_primitives::address::Domain;
@@ -373,6 +373,20 @@ impl DkimSignature {
         out.push_str("b=");
         out
     }
+}
+
+/// Delete the value of `b=` from a `DKIM-Signature` header value, leaving
+/// everything else as it was signed (RFC 6376 §3.7).
+#[must_use]
+pub fn without_signature(value: &str) -> String {
+    let tags: Vec<_> = value
+        .split(';')
+        .map(|tag| match tag.split_once('=') {
+            Some((name, _)) if name.trim() == "b" => &tag[..=name.len()],
+            _ => tag,
+        })
+        .collect();
+    tags.join(";")
 }
 
 fn decode_b64(tag: &'static str, value: &str) -> Result<Vec<u8>> {
