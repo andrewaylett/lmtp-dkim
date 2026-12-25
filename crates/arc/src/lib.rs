@@ -37,7 +37,7 @@ pub mod seal;
 
 pub use chain::{ChainValidation, ChainValidator};
 pub use headers::{ArcSeal, ArcSet, ChainStatus};
-pub use seal::{ArcSigner, SealRequest};
+pub use seal::ArcSigner;
 
 use thiserror::Error;
 
@@ -69,6 +69,14 @@ pub enum Error {
         /// What is wrong with it.
         source: dkim::Error,
     },
+
+    /// The chain can't have any more sets.
+    #[error("no more ARC sets can be added")]
+    Closed,
+
+    /// Signing failed.
+    #[error("ARC signing failed: {0}")]
+    Sign(#[from] dkim::Error),
 }
 
 /// Convenience `Result` alias.

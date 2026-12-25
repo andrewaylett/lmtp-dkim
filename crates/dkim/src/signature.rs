@@ -314,19 +314,7 @@ impl DkimSignature {
     /// §2.1.1).
     #[must_use]
     pub fn to_tag_list(&self) -> String {
-        /// Leaves room for the fold and for `b=` on the first line.
-        const CHUNK: usize = 72;
-
-        let mut out = self.to_signing_input();
-        let mut signature = base64::engine::general_purpose::STANDARD.encode(&self.signature);
-        while signature.len() > CHUNK {
-            let rest = signature.split_off(CHUNK);
-            out.push_str(&signature);
-            out.push_str(FOLD);
-            signature = rest;
-        }
-        out.push_str(&signature);
-        out
+        append_signature(self.to_signing_input(), &self.signature)
     }
 
     /// Produce the hash input string for the DKIM-Signature header itself.
@@ -337,8 +325,14 @@ impl DkimSignature {
     /// canonicalization hashes the folds too.
     #[must_use]
     pub fn to_signing_input(&self) -> String {
+        self.to_signing_input_for("DKIM-Signature", "v=1")
+    }
+
+    /// Like [`DkimSignature::to_signing_input`], but for a header field that may
+    /// have another name and begin with another tag, as for ARC.
+    pub(crate) fn to_signing_input_for(&self, name: &str, first_tag: &str) -> String {
         let mut tags = vec![
-            "v=1".to_owned(),
+            first_tag.to_owned(),
             format!("a={}", self.algorithm.as_str()),
             format!(
                 "bh={}",
@@ -362,25 +356,49 @@ impl DkimSignature {
             tags.push(format!("x={x}"));
         }
 
-        let mut out = String::new();
-        let mut column = "DKIM-Signature: ".len();
-        for tag in tags {
-            // One more for the separating space, and one for the semicolon.
-            if column + tag.len() + 2 > MAX_LINE {
-                out.push_str(FOLD);
-                column = 1;
-            } else if !out.is_empty() {
-                out.push(' ');
-                column += 1;
-            }
-            out.push_str(&tag);
-            out.push(';');
-            column += tag.len() + 1;
-        }
-        out.push_str(FOLD);
-        out.push_str("b=");
-        out
+        fold_tags(name, &tags)
     }
+}
+
+/// Join the tags of a signature, folded to suit the name of the header field,
+/// and finish with an empty `b=`. This is what gets signed.
+#[must_use]
+pub fn fold_tags(name: &str, tags: &[String]) -> String {
+    let mut out = String::new();
+    let mut column = name.len() + ": ".len();
+    for tag in tags {
+        // One more for the separating space, and one for the semicolon.
+        if column + tag.len() + 2 > MAX_LINE {
+            out.push_str(FOLD);
+            column = 1;
+        } else if !out.is_empty() {
+            out.push(' ');
+            column += 1;
+        }
+        out.push_str(tag);
+        out.push(';');
+        column += tag.len() + 1;
+    }
+    out.push_str(FOLD);
+    out.push_str("b=");
+    out
+}
+
+/// Fill in the signature at the end of what [`fold_tags`] returned.
+#[must_use]
+pub fn append_signature(mut tags: String, signature: &[u8]) -> String {
+    /// Leaves room for the fold and for `b=` on the first line.
+    const CHUNK: usize = 72;
+
+    let mut signature = base64::engine::general_purpose::STANDARD.encode(signature);
+    while signature.len() > CHUNK {
+        let rest = signature.split_off(CHUNK);
+        tags.push_str(&signature);
+        tags.push_str(FOLD);
+        signature = rest;
+    }
+    tags.push_str(&signature);
+    tags
 }
 
 /// Delete the value of `b=` from a `DKIM-Signature` header value, leaving
