@@ -381,6 +381,7 @@ mod tests {
                 .map(|r| EmailAddress::parse(r).expect("recipient"))
                 .collect(),
             mail_params: Vec::new(),
+            origin: crate::Origin::default(),
         };
         let raw = [b"Subject: x\r\n\r\n", body].concat();
         let message = Message::parse(&Bytes::from(raw)).expect("message");
@@ -486,6 +487,7 @@ mod tests {
             sender: OwnedReversePath::Null,
             recipients: Vec::new(),
             mail_params: Vec::new(),
+            origin: crate::Origin::default(),
         };
         let message = Message::parse(&Bytes::from_static(b"\r\n")).expect("message");
         let error = deliver(client, Protocol::Smtp, "mx", &envelope, &message)

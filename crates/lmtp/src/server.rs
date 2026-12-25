@@ -171,7 +171,11 @@ impl<H: MessageHandler> Server<H> {
                     Ok(c) => c,
                     Err(e) => {
                         warn!(error = %e, "bad command from client");
-                        framed.send(Reply::syntax_error()).await?;
+                        let reply = match e {
+                            Error::BadParameter(_) => Reply::parameter_error(),
+                            _ => Reply::syntax_error(),
+                        };
+                        framed.send(reply).await?;
                         continue;
                     }
                 };
@@ -411,6 +415,29 @@ mod tests {
         assert!(
             out.contains("221 "),
             "expected 221 after recovery, got: {out:?}"
+        );
+    }
+
+    /// `XFORWARD_README`: 501 for bad syntax, and 503 before `LHLO` or during a
+    /// transaction.
+    #[tokio::test]
+    async fn xforward_replies() {
+        let out = run(b"XFORWARD HELO=a\r\nLHLO client.example.com\r\n\
+                        XFORWARD ADDR=a\r\nXFORWARD ADDR=192.0.2.1\r\n\
+                        MAIL FROM:<>\r\nXFORWARD HELO=a\r\nQUIT\r\n")
+        .await;
+        assert!(
+            out.contains("\r\n250 XFORWARD ADDR HELO\r\n"),
+            "expected the extension to be announced, got: {out:?}"
+        );
+        let codes: Vec<_> = out
+            .lines()
+            .filter(|line| line.as_bytes()[3] == b' ')
+            .map(|line| &line[..3])
+            .collect();
+        assert_eq!(
+            codes,
+            ["220", "503", "250", "501", "250", "250", "503", "221"]
         );
     }
 
