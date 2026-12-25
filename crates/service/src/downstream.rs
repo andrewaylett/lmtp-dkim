@@ -4,7 +4,8 @@ use std::io;
 use std::time::Duration;
 
 use email_primitives::Message;
-use lmtp::client::{Protocol, deliver};
+use lmtp::Protocol;
+use lmtp::client::deliver;
 use lmtp::session::{Envelope, RecipientResult};
 use lmtp::{Reply, ReplyCode};
 use tokio::net::{TcpStream, UnixStream};

@@ -1,4 +1,4 @@
-//! LMTP session state machine.
+//! LMTP and SMTP session state machine.
 //!
 //! A session begins when a client connects. The server sends a `220` greeting
 //! and enters the [`SessionState::Connected`] state. The lifecycle is:
@@ -12,6 +12,9 @@
 //!                                                               Transferring
 //! ```
 //!
+//! An SMTP session is the same, except that it starts with `EHLO` or `HELO` and
+//! there's one response after `DATA` however many recipients there are.
+//!
 //! # Message handler
 //!
 //! The session delegates the actual processing (signing, forwarding) to a
@@ -24,12 +27,12 @@
 
 use crate::{Result, command::Command, response::Reply};
 use email_primitives::address::OwnedReversePath;
-use email_primitives::{EmailAddress, Message};
+use email_primitives::{Domain, EmailAddress, Message};
 use tracing::{error, warn};
 
-use crate::Error;
 use crate::response::ReplyCode;
 use crate::xforward::{self, Origin};
+use crate::{Error, Protocol};
 
 /// The current state of an LMTP session.
 #[derive(Debug)]
@@ -101,6 +104,9 @@ pub struct Envelope {
     pub mail_params: Vec<crate::command::MailParam>,
     /// Where the message came from, if the client told us with `XFORWARD`.
     pub origin: Origin,
+    /// Whether the message must be delivered to either every recipient or none
+    /// of them, because the client will only be told about one outcome.
+    pub all_or_none: bool,
 }
 
 /// Outcome of processing a single recipient's delivery.
@@ -148,7 +154,7 @@ pub trait MessageHandler: Send + Sync + Clone + 'static {
     ) -> impl Future<Output = Result<Vec<RecipientResult>>> + Send;
 }
 
-/// An LMTP session driving the protocol state machine over a framed transport.
+/// An LMTP or SMTP session driving the protocol state machine over a framed transport.
 ///
 /// The generic parameter `H` is the [`MessageHandler`] that processes received
 /// messages. The session is created per TCP/Unix connection.
@@ -157,6 +163,8 @@ pub trait MessageHandler: Send + Sync + Clone + 'static {
 pub struct Session<H: MessageHandler> {
     /// The server's hostname, used in greeting and `QUIT` responses.
     pub hostname: String,
+    /// The protocol that the client speaks. LMTP unless changed.
+    pub protocol: Protocol,
     state: SessionState,
     handler: H,
     /// Where the current transaction's message, or the next one's, came from.
@@ -168,6 +176,7 @@ impl<H: MessageHandler> Session<H> {
     pub fn new<S: Into<String>>(hostname: S, handler: H) -> Self {
         Self {
             hostname: hostname.into(),
+            protocol: Protocol::Lmtp,
             state: SessionState::Connected,
             handler,
             origin: Origin::default(),
@@ -182,8 +191,16 @@ impl<H: MessageHandler> Session<H> {
         Reply::greeting(&self.hostname)
     }
 
-    /// Return the reply to `LHLO`, which lists the extensions we support.
-    fn hello(&self) -> Reply {
+    /// Start afresh with the client introducing itself as `client_domain`. The
+    /// client can do this at any time (RFC 5321 §4.1.4).
+    ///
+    /// The reply lists the extensions we support, if the client is `extended`.
+    fn hello(&mut self, client_domain: Domain, extended: bool) -> Reply {
+        self.state = SessionState::Greeted { client_domain };
+        self.origin = Origin::default();
+        if !extended {
+            return Reply::new(ReplyCode::OK, &self.hostname);
+        }
         Reply::multi(
             ReplyCode::OK,
             vec![
@@ -224,6 +241,20 @@ impl<H: MessageHandler> Session<H> {
                 self.state = SessionState::Done;
                 Ok(Reply::closing(&self.hostname))
             }
+            Command::Lhlo { client_domain } if self.protocol == Protocol::Lmtp => {
+                Ok(self.hello(client_domain, true))
+            }
+            Command::Ehlo { client_domain } if self.protocol == Protocol::Smtp => {
+                Ok(self.hello(client_domain, true))
+            }
+            Command::Helo { client_domain } if self.protocol == Protocol::Smtp => {
+                Ok(self.hello(client_domain, false))
+            }
+            // The two protocols must not be mistaken for each other, because
+            // they differ in how many replies follow DATA (RFC 2033 §4.1).
+            Command::Lhlo { .. } | Command::Ehlo { .. } | Command::Helo { .. } => {
+                Ok(Reply::syntax_error())
+            }
             // RSET resets to Greeted from any post-LHLO state (RFC 5321 §4.1.1.5).
             Command::Rset => {
                 let state = std::mem::replace(&mut self.state, SessionState::Invalid);
@@ -243,7 +274,7 @@ impl<H: MessageHandler> Session<H> {
                     }
                 }
             }
-            // XFORWARD must come between LHLO and MAIL.
+            // XFORWARD must come between the hello and MAIL.
             Command::Xforward { attributes } => {
                 if !matches!(self.state, SessionState::Greeted { .. }) {
                     return Err(Error::OutOfSequence(
@@ -257,18 +288,15 @@ impl<H: MessageHandler> Session<H> {
         }
     }
 
-    /// Dispatch a state-specific command (LHLO, MAIL, RCPT, DATA) through the
+    /// Dispatch a state-specific command (MAIL, RCPT, DATA) through the
     /// session state machine.
     fn dispatch_command(&mut self, command: Command) -> Result<Reply> {
         let state = std::mem::replace(&mut self.state, SessionState::Invalid);
         let (state, response) = match (state, command) {
-            (SessionState::Connected, Command::Lhlo { client_domain }) => {
-                (SessionState::Greeted { client_domain }, Ok(self.hello()))
-            }
             (state @ SessionState::Connected, _) => (
                 state,
                 Err(Error::OutOfSequence(
-                    "expected LHLO before any other command".into(),
+                    "expected a hello before any other command".into(),
                 )),
             ),
             (SessionState::Greeted { client_domain }, Command::Mail { from, parameters }) => (
@@ -357,8 +385,10 @@ impl<H: MessageHandler> Session<H> {
     /// Receive the complete message body (after the client has been sent `354`)
     /// and invoke the [`MessageHandler`].
     ///
-    /// Returns one [`Reply`] per recipient (in the order they were accepted).
-    /// The caller must send all of them before reading the next command.
+    /// For LMTP, returns one [`Reply`] per recipient (in the order they were
+    /// accepted). For SMTP there is just one, which is a refusal if there was one
+    /// for any recipient. The caller must send all of them before reading the
+    /// next command.
     ///
     /// # Errors
     ///
@@ -377,6 +407,19 @@ impl<H: MessageHandler> Session<H> {
     /// Resets to [`SessionState::Greeted`] so the client can begin
     /// a new transaction.
     pub async fn receive_data(&mut self, raw: bytes::Bytes) -> Result<Vec<Reply>> {
+        let mut replies = self.process(raw).await?;
+        if self.protocol == Protocol::Smtp {
+            // Reporting success would lose the mail of anyone who was refused.
+            if let Some(refusal) = Reply::first_refusal(&replies) {
+                replies = vec![refusal.clone()];
+            }
+            replies.truncate(1);
+        }
+        Ok(replies)
+    }
+
+    /// Process a message, returning one [`Reply`] for each recipient.
+    async fn process(&mut self, raw: bytes::Bytes) -> Result<Vec<Reply>> {
         let SessionState::Transferring {
             client_domain,
             sender,
@@ -415,6 +458,7 @@ impl<H: MessageHandler> Session<H> {
             recipients,
             mail_params,
             origin,
+            all_or_none: self.protocol == Protocol::Smtp,
         };
         match self.handler.handle(envelope, message).await {
             Ok(results) => Ok(results.into_iter().map(|r| r.reply).collect()),
@@ -433,7 +477,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::{Envelope, MessageHandler, RecipientResult, Session};
-    use crate::{Command, Error, Origin, Reply, ReplyCode, Result};
+    use crate::{Command, Error, Origin, Protocol, Reply, ReplyCode, Result};
     use email_primitives::{EmailAddress, Message};
 
     #[derive(Clone)]
@@ -488,6 +532,28 @@ mod tests {
             let mut origins = self.origins.lock().expect("not poisoned");
             origins.push(envelope.origin);
             Ok(Vec::new())
+        }
+    }
+
+    /// Gives these replies to a message that has to be delivered to all or none.
+    #[derive(Clone)]
+    struct CannedHandler {
+        codes: &'static [u16],
+    }
+
+    impl MessageHandler for CannedHandler {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the trait method is async; this test handler has nothing to await"
+        )]
+        async fn handle(&self, envelope: Envelope, _: Message) -> Result<Vec<RecipientResult>> {
+            assert!(envelope.all_or_none);
+            let recipient = &envelope.recipients[0];
+            let result = |&code| {
+                let reply = Reply::new(ReplyCode::new(code), "");
+                RecipientResult::new(recipient.clone(), reply)
+            };
+            Ok(self.codes.iter().map(result).collect())
         }
     }
 
@@ -565,6 +631,62 @@ mod tests {
         };
         let origins = handler.origins.lock().expect("not poisoned");
         assert_eq!(*origins, [first, Origin::default(), Origin::default()]);
+    }
+
+    /// RFC 2033 §4.1: a client that speaks the wrong protocol is refused.
+    /// RFC 5321 §4.1.4: another hello is allowed, and resets the session.
+    #[tokio::test]
+    async fn hello_matches_protocol() {
+        for (protocol, accepted) in [
+            (Protocol::Lmtp, &["LHLO"][..]),
+            (Protocol::Smtp, &["EHLO", "HELO"]),
+        ] {
+            let mut s = session();
+            s.protocol = protocol;
+            for verb in ["LHLO", "EHLO", "HELO"] {
+                let hello = Command::parse(&format!("{verb} client")).expect("command");
+                let reply = s.handle_command(hello).await.expect("reply");
+                if !accepted.contains(&verb) {
+                    assert_eq!(reply.code, ReplyCode::SYNTAX_ERROR, "{protocol:?} {verb}");
+                    continue;
+                }
+                assert_eq!(reply.code, ReplyCode::OK, "{protocol:?} {verb}");
+                // RFC 5321 §4.1.1.1: extensions aren't listed for HELO.
+                assert_eq!(reply.lines.len() == 1, verb == "HELO");
+                let mail = Command::parse("MAIL FROM:<>").expect("command");
+                s.handle_command(mail).await.expect("ready for mail");
+            }
+        }
+    }
+
+    /// RFC 5321 §3.3: SMTP has one reply for the whole message. The handler has
+    /// to know, and no refusal may be hidden from the client.
+    #[tokio::test]
+    async fn one_reply_for_smtp() {
+        for (codes, expected) in [
+            (&[250, 250][..], 250),
+            (&[250, 550, 552], 550),
+            (&[550, 250, 451, 452], 451),
+            (&[452, 451], 452),
+        ] {
+            let mut s = Session::new("mx.example.com", CannedHandler { codes });
+            s.protocol = Protocol::Smtp;
+            for line in [
+                "EHLO client",
+                "MAIL FROM:<>",
+                "RCPT TO:<a@example.com>",
+                "DATA",
+            ] {
+                let command = Command::parse(line).expect("command");
+                s.handle_command(command).await.expect("accepted");
+            }
+            let replies = s
+                .receive_data(Bytes::from_static(b"\r\n"))
+                .await
+                .expect("replies");
+            let replies: Vec<_> = replies.iter().map(|reply| reply.code.as_u16()).collect();
+            assert_eq!(replies, [expected], "{codes:?}");
+        }
     }
 
     /// The outcome is recorded against the recipient it was given for.

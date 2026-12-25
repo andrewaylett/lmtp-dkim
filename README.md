@@ -50,7 +50,7 @@ The workspace is split into focused crates with minimal cross-dependencies:
 ```
 crates/
 ├── email-primitives/   Core types: addresses, headers, messages (RFC 5321/5322)
-├── lmtp/               Async LMTP server (RFC 2033): codec, session state machine
+├── lmtp/               Async LMTP and SMTP server (RFC 2033, RFC 5321)
 ├── dkim/               DKIM signing and verification (RFC 6376, RFC 8463)
 ├── arc/                ARC chain validation and sealing (RFC 8617)
 └── service/            Binary: wires the above into inbound/outbound pipelines
@@ -125,6 +125,32 @@ key_file = "/etc/lmtp-dkim/dkim-ed25519.pem"
 A TCP downstream is taken to be an SMTP server. Add `protocol = "lmtp"` to the
 `[downstream]` section if it speaks LMTP. Unix sockets are always LMTP.
 
+### Filtering for Postfix
+
+Despite its name, the service can also receive mail by SMTP, which lets it take
+the place of a Postfix content filter. Postfix sends it mail on one port, and
+takes it back on another:
+
+```toml
+[listen]
+host = "127.0.0.1"
+port = 10024
+protocol = "smtp"
+
+[downstream]
+host = "127.0.0.1"
+port = 10025
+```
+
+This works both before the queue (`smtpd_proxy_filter`) and after it
+(`content_filter`). Postfix's [SMTPD_PROXY_README] and [FILTER_README] describe
+the other half of the configuration.
+
+SMTP has one reply for the whole message, so if any recipient is refused then
+nobody gets it, and Postfix is given the refusal. If the downstream speaks LMTP
+it might refuse someone after others have accepted the message, and they'll get
+it again if Postfix retries.
+
 ### Key format
 
 Private keys must be PKCS#8 PEM files. Ed25519 is recommended for new
@@ -183,6 +209,7 @@ also lints the workflows with `arbitre`.
 | [RFC 8601] | Message Header Field for Indicating Message Authentication Status                    |
 | [RFC 8617] | The Authenticated Received Chain (ARC) Protocol                                      |
 
+[filter_readme]: https://www.postfix.org/FILTER_README.html
 [pre-commit]: https://pre-commit.com
 [rfc 2033]: https://www.rfc-editor.org/rfc/rfc2033
 [rfc 5321]: https://www.rfc-editor.org/rfc/rfc5321
@@ -192,3 +219,4 @@ also lints the workflows with `arbitre`.
 [rfc 8463]: https://www.rfc-editor.org/rfc/rfc8463
 [rfc 8601]: https://www.rfc-editor.org/rfc/rfc8601
 [rfc 8617]: https://www.rfc-editor.org/rfc/rfc8617
+[smtpd_proxy_readme]: https://www.postfix.org/SMTPD_PROXY_README.html
