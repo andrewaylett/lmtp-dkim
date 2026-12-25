@@ -20,7 +20,7 @@ mod inbound {
     use tempfile::tempdir;
 
     use super::dns;
-    use super::service::{Service, command, smtp_relay};
+    use super::service::{MAIL, Service, command, smtp_relay};
 
     /// The public half of the service's key.
     const KEY: &str = "k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
@@ -33,8 +33,18 @@ mod inbound {
 
     /// Pass a message through the service, returning what reaches the relay.
     fn forward_with(arc: &str, message: &str) -> String {
+        forward_after(MAIL, arc, message)
+    }
+
+    /// The same, using the given commands to start the transaction.
+    fn forward_after(commands: &str, arc: &str, message: &str) -> String {
         let (downstream, relay) = smtp_relay("250 Queued");
-        let server = dns::serve(&[("sel._domainkey.example.com", KEY)]);
+        let server = dns::serve(&[
+            ("sel._domainkey.example.com", KEY),
+            ("example.com", "v=spf1 ip4:192.0.2.1 -all"),
+            ("quoted.example.com", "v=spf1 redirect=%{l}.example.com"),
+            ("mail.example.com", "v=spf1 oops"),
+        ]);
         let dir = tempdir().expect("directory");
         let service = Service::start(
             dir,
@@ -42,7 +52,10 @@ mod inbound {
             &downstream,
             &format!("dns_server = '{server}'\n{arc}"),
         );
-        assert_eq!(service.send(message), ["250 Queued", "250 Queued"]);
+        assert_eq!(
+            service.send(commands, message),
+            ["250 Queued", "250 Queued"]
+        );
         let received = relay.join().expect("relay");
         let (_, data) = received.split_once("DATA\r\n").expect("DATA sent");
         let data = data.strip_suffix(".\r\nQUIT\r\n").expect("end of data");
@@ -148,6 +161,47 @@ mod inbound {
             ) + "Authentication-Results: other.example.org; dmarc=pass\r\n\
                  From: alice@example.com\r\n"),
         );
+    }
+
+    /// RFC 7208 §2.3 and §2.4: both of the client's identities are checked, if
+    /// it has them. The MTA's own results aren't used.
+    #[test]
+    fn spf() {
+        let permerror = "permerror reason=\"policy is malformed\"";
+        for (commands, results) in [
+            (
+                "XFORWARD ADDR=192.0.2.1 HELO=mail.example.com\r\n\
+                 MAIL FROM:<alice@example.com>",
+                format!(
+                    "spf={permerror} smtp.helo=mail.example.com;\r\n\t\
+                     spf=pass smtp.mailfrom=alice@example.com"
+                ),
+            ),
+            (
+                "XFORWARD ADDR=IPV6:2001:db8::1\r\nMAIL FROM:<alice@example.com>",
+                "spf=fail smtp.mailfrom=alice@example.com".to_owned(),
+            ),
+            (
+                "XFORWARD ADDR=192.0.2.1 HELO=a+3Bb\r\nMAIL FROM:<>",
+                "spf=none smtp.helo=\"a;b\"".to_owned(),
+            ),
+            (
+                "XFORWARD ADDR=192.0.2.1\r\nMAIL FROM:<\"ma\\il\"@quoted.example.com>",
+                format!(
+                    "spf={permerror}\r\n\t\
+                     smtp.mailfrom=\"\\\"ma\\\\il\\\"@quoted.example.com\""
+                ),
+            ),
+        ] {
+            let received = forward_after(
+                commands,
+                ARC,
+                "Authentication-Results: mx.example.com; spf=softfail; iprev=pass\r\n\
+                 From: alice@example.com\r\n\r\nHello",
+            );
+            let results = format!("dkim=none;\r\n\tarc=none;\r\n\t{results};\r\n\tiprev=pass");
+            assert_contains(&received, &stamped(1, &results));
+        }
     }
 
     /// The MTA needn't use the same name as we do, but still can't be allowed to

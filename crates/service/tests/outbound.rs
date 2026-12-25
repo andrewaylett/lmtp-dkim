@@ -16,7 +16,7 @@ mod outbound {
 
     use tempfile::tempdir;
 
-    use super::service::{ACCEPT, Service, command, converse, smtp_relay};
+    use super::service::{ACCEPT, MAIL, Service, command, converse, smtp_relay};
 
     const DKIM: &str = "[[dkim]]\n\
         domain = 'Example.com'\n\
@@ -29,7 +29,7 @@ mod outbound {
     fn forward(message: &str) -> String {
         let (downstream, relay) = smtp_relay("250 Queued");
         let service = Service::start(tempdir().expect("directory"), "outbound", &downstream, DKIM);
-        assert_eq!(service.send(message), ["250 Queued", "250 Queued"]);
+        assert_eq!(service.send(MAIL, message), ["250 Queued", "250 Queued"]);
         let received = relay.join().expect("relay");
         let (_, data) = received.split_once("DATA\r\n").expect("DATA sent");
         data.to_owned()
@@ -103,7 +103,7 @@ mod outbound {
         });
         let service = Service::start(dir, "outbound", "socket = 'out.sock'", DKIM);
         assert_eq!(
-            service.send("From: a@example.com\r\n\r\nHi"),
+            service.send(MAIL, "From: a@example.com\r\n\r\nHi"),
             ["250 Stored", "552 Full"]
         );
         let received = relay.join().expect("relay");
@@ -124,7 +124,7 @@ mod outbound {
                 &format!("{downstream}\n{protocol}"),
                 DKIM,
             );
-            service.send("From: a@example.com\r\n\r\nHi");
+            service.send(MAIL, "From: a@example.com\r\n\r\nHi");
             let received = relay.join().expect("relay");
             assert!(
                 received.starts_with(&format!("{greeting} mx.example.com\r\n")),
@@ -144,7 +144,7 @@ mod outbound {
         );
         let reply = "451 4.4.1 Next hop unavailable";
         assert_eq!(
-            service.send("From: a@example.com\r\n\r\nHi"),
+            service.send(MAIL, "From: a@example.com\r\n\r\nHi"),
             [reply, reply]
         );
     }
