@@ -27,7 +27,7 @@
 //! # Line length limits
 //!
 //! RFC 5321 section 4.5.3.1 specifies:
-//! - Command lines: max 512 bytes (including CRLF).
+//! - Command lines: max 512 bytes (including CRLF), but extensions can raise it.
 //! - Reply lines: max 512 bytes (including CRLF).
 //! - Text line in data: max 1000 bytes (including CRLF).
 //!
@@ -40,8 +40,11 @@ use tokio_util::codec::{Decoder, Encoder};
 
 use crate::{Error, Reply, Result};
 
-/// Maximum command/reply line length including CRLF (RFC 5321 §4.5.3.1).
-pub const MAX_COMMAND_LINE: usize = 512;
+/// Maximum command/reply line length including CRLF.
+///
+/// This is Postfix's limit. RFC 5321 §4.5.3.1 says 512, but extensions add to
+/// that: RFC 3461 §4 allows another 500 for a single parameter.
+pub const MAX_COMMAND_LINE: usize = 2048;
 /// Maximum data line length including CRLF (RFC 5321 §4.5.3.1).
 pub const MAX_DATA_LINE: usize = 1000;
 /// Maximum total message size we will accept (configurable via [`crate::ServerConfig`]).
@@ -269,13 +272,13 @@ mod tests {
         assert_eq!(line, "QUIT");
     }
 
-    /// RFC 5321 §4.5.3.1: command lines longer than 512 bytes are rejected.
+    /// RFC 5321 §4.5.3.1: command lines longer than the limit are rejected.
     #[test]
     fn command_decode_too_long() {
         let mut codec = CommandCodec::new();
         let long: String = "A".repeat(MAX_COMMAND_LINE) + "\r\n";
         let mut buf = BytesMut::from(long.as_str());
-        codec.decode(&mut buf).expect_err("line exceeds 512 bytes");
+        codec.decode(&mut buf).expect_err("line exceeds the limit");
     }
 
     /// Encoder appends CRLF.

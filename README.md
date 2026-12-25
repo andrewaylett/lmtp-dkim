@@ -151,6 +151,11 @@ on for the second Postfix service to log. For this, set
 `smtpd_authorized_xforward_hosts = 127.0.0.0/8` on the second one. A
 `content_filter` also needs `smtp_send_xforward_command = yes` on its transport.
 
+Requests for delivery notifications and internationalised addresses are passed
+on too. If the downstream doesn't support `DSN`, set
+`smtp_discard_ehlo_keywords = dsn` for the Postfix service that sends to this
+one. Otherwise, senders who ask to be told of a successful delivery won't be.
+
 SMTP has one reply for the whole message, so if any recipient is refused then
 nobody gets it, and Postfix is given the refusal. If the downstream speaks LMTP
 it might refuse someone after others have accepted the message, and they'll get

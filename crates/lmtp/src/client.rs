@@ -20,7 +20,7 @@ use tokio_util::codec::Framed;
 use tracing::debug;
 
 use crate::codec::CommandCodec;
-use crate::command::Command;
+use crate::command::{Command, MailParam, defining_extension};
 use crate::session::{Envelope, RecipientResult};
 use crate::{Error, Origin, Protocol, Reply, ReplyCode, Result};
 use email_primitives::Message;
@@ -95,11 +95,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "5.6.0 Message contains bare CR or LF",
             )));
         }
-        let Some(mail) = mail_command(envelope, &data, &hello.lines) else {
-            return Ok(everyone(Reply::new(
-                ReplyCode::TRANSACTION_FAILED,
-                "5.6.3 Next hop does not support 8-bit messages",
-            )));
+        let mail = match mail_command(envelope, &data, &hello.lines) {
+            Ok(mail) => mail,
+            Err(reply) => return Ok(everyone(reply)),
         };
         self.forward_origin(&envelope.origin, &hello.lines).await?;
         let reply = self.command(&mail).await?;
@@ -109,9 +107,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
         let mut replies = Vec::with_capacity(envelope.recipients.len());
         for to in &envelope.recipients {
+            let parameters = to.parameters.iter().filter(|p| accepts(&hello.lines, p));
             let command = Command::Rcpt {
-                to: to.clone(),
-                parameters: Vec::new(),
+                to: to.path.clone(),
+                parameters: parameters.cloned().collect(),
             };
             replies.push(settle(self.command(&command.to_string()).await?));
         }
@@ -305,23 +304,54 @@ fn extension<'a>(hello: &'a [String], keyword: &str) -> Option<&'a str> {
     })
 }
 
-/// Build the `MAIL` command, using what the server supports. Returns `None` if
-/// the message has 8-bit content that the server can't take (RFC 6152 §3).
-fn mail_command(envelope: &Envelope, data: &[u8], hello: &[String]) -> Option<String> {
-    let mut command = Command::Mail {
-        from: envelope.sender.clone(),
-        parameters: Vec::new(),
+/// Whether the server accepts a parameter for `MAIL` or `RCPT`. If we don't
+/// know it, that's for the server to say.
+fn accepts(hello: &[String], parameter: &impl ToString) -> bool {
+    defining_extension(&parameter.to_string())
+        .is_none_or(|keyword| extension(hello, keyword).is_some())
+}
+
+/// Build the `MAIL` command. Returns the refusal to pass on if the server
+/// doesn't support something that the message can't do without.
+///
+/// Parameters that the server doesn't support are left out. They're requests
+/// about delivery notifications, which it's better to ignore than to refuse the
+/// message.
+fn mail_command(
+    envelope: &Envelope,
+    data: &[u8],
+    hello: &[String],
+) -> std::result::Result<String, Reply> {
+    let refused = |text| Err(Reply::new(ReplyCode::TRANSACTION_FAILED, text));
+    let (mut parameters, unsupported): (Vec<_>, Vec<_>) = envelope
+        .mail_params
+        .iter()
+        // The others describe the message as it was before we changed it.
+        .filter(|parameter| matches!(parameter, MailParam::Unknown(_)))
+        .cloned()
+        .partition(|parameter| accepts(hello, parameter));
+    // RFC 6531 §3.2
+    if unsupported
+        .iter()
+        .any(|parameter| defining_extension(&parameter.to_string()) == Some("SMTPUTF8"))
+    {
+        return refused("5.6.7 Next hop does not support internationalised mail");
     }
-    .to_string();
     if !data.is_ascii() {
-        extension(hello, "8BITMIME")?;
-        command.push_str(" BODY=8BITMIME");
+        // RFC 6152 §3
+        if extension(hello, "8BITMIME").is_none() {
+            return refused("5.6.3 Next hop does not support 8-bit messages");
+        }
+        parameters.push(MailParam::Body8BitMime);
     }
     if extension(hello, "SIZE").is_some() {
-        command.push_str(" SIZE=");
-        command.push_str(&data.len().to_string());
+        parameters.push(MailParam::Size(data.len().try_into().unwrap_or(u64::MAX)));
     }
-    Some(command)
+    let command = Command::Mail {
+        from: envelope.sender.clone(),
+        parameters,
+    };
+    Ok(command.to_string())
 }
 
 /// Whether any CR or LF is not part of a CRLF pair.
@@ -361,7 +391,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     use super::{deliver, dot_stuff, has_bare_cr_or_lf, parse_reply_line};
-    use crate::session::Envelope;
+    use crate::command::{MailParam, RcptParam};
+    use crate::session::{Envelope, Recipient};
     use crate::{Command, Error, Path, Protocol, Result};
     use email_primitives::Message;
 
@@ -375,7 +406,13 @@ mod tests {
         Envelope {
             client_domain: "client.example.com".to_owned(),
             sender: path("<alice@example.com>"),
-            recipients: recipients.iter().map(|recipient| path(recipient)).collect(),
+            recipients: recipients
+                .iter()
+                .map(|recipient| Recipient {
+                    path: path(recipient),
+                    parameters: Vec::new(),
+                })
+                .collect(),
             mail_params: Vec::new(),
             origin: crate::Origin::default(),
             all_or_none: false,
@@ -412,7 +449,7 @@ mod tests {
                 results
                     .into_iter()
                     .map(|r| {
-                        let recipient = r.recipient.to_string();
+                        let recipient = r.recipient.path.to_string();
                         let recipient = recipient.trim_matches(['<', '>']);
                         format!("{recipient} {} {}", r.reply.code, r.reply.lines[0])
                     })
@@ -636,6 +673,67 @@ mod tests {
             "got {result:?}"
         );
         assert!(!sent.contains("MAIL"), "sent {sent:?}");
+    }
+
+    /// Parameters are passed on if the server supports the extension that they
+    /// come from, or if we don't know which that is. The message's own size and
+    /// type replace what we were told about it.
+    #[tokio::test]
+    async fn parameters_forwarded() {
+        let mut envelope = envelope(&["b@example.org"]);
+        envelope.mail_params = vec![
+            MailParam::Size(1),
+            MailParam::Body8BitMime,
+            MailParam::Body7Bit,
+            MailParam::Unknown("ret=HDRS".to_owned()),
+            MailParam::Unknown("ENVID=x".to_owned()),
+            MailParam::Unknown("AUTH=<>".to_owned()),
+            MailParam::Unknown("X=1".to_owned()),
+        ];
+        envelope.recipients[0].parameters = ["NOTIFY=NEVER", "ORCPT=rfc822;b", "Y"]
+            .map(|parameter| RcptParam::Unknown(parameter.to_owned()))
+            .to_vec();
+        for (offered, mail, rcpt) in [
+            ("8BITMIME", "X=1", "Y"),
+            ("AUTH PLAIN", "AUTH=<> X=1", "Y"),
+            (
+                "DSN",
+                "ret=HDRS ENVID=x X=1",
+                "NOTIFY=NEVER ORCPT=rfc822;b Y",
+            ),
+        ] {
+            let replies = format!(
+                "220 Hi\r\n250-relay\r\n250 {offered}\r\n\
+                 250 OK\r\n250 OK\r\n354 Go\r\n250 Queued\r\n"
+            );
+            let (result, sent) = converse(Protocol::Smtp, &envelope, &replies, b"").await;
+            assert_eq!(result.expect("delivered"), ["b@example.org 250 Queued"]);
+            let expected = format!(
+                "\r\nMAIL FROM:<alice@example.com> {mail}\r\nRCPT TO:<b@example.org> {rcpt}\r\n"
+            );
+            assert!(sent.contains(&expected), "sent {sent:?}");
+        }
+    }
+
+    /// RFC 6531 §3.2: internationalised mail is refused if the server doesn't
+    /// support it.
+    #[tokio::test]
+    async fn internationalised_mail() {
+        let mut envelope = envelope(&["\u{e9}@example.org"]);
+        envelope.mail_params = vec![MailParam::Unknown("smtputf8".to_owned())];
+        let (result, sent) = converse(Protocol::Smtp, &envelope, HELLO, b"").await;
+        let result = result.expect("replies");
+        assert!(result[0].contains(" 554 5.6.7 "), "got {result:?}");
+        assert!(!sent.contains("MAIL"), "sent {sent:?}");
+
+        let replies = "220 Hi\r\n250-relay\r\n250 SMTPUTF8\r\n\
+                       250 OK\r\n250 OK\r\n354 Go\r\n250 Queued\r\n";
+        let (result, sent) = converse(Protocol::Smtp, &envelope, replies, b"").await;
+        assert_eq!(
+            result.expect("delivered"),
+            ["\u{e9}@example.org 250 Queued"]
+        );
+        assert!(sent.contains("> smtputf8\r\n"), "sent {sent:?}");
     }
 
     /// RFC 5321 §2.3.8: bare CR and LF are never sent.
