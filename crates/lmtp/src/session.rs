@@ -26,13 +26,12 @@
 //! recipient. The session then sends those replies in order.
 
 use crate::{Result, command::Command, response::Reply};
-use email_primitives::address::OwnedReversePath;
-use email_primitives::{Domain, EmailAddress, Message};
+use email_primitives::Message;
 use tracing::{error, warn};
 
 use crate::response::ReplyCode;
 use crate::xforward::{self, Origin};
-use crate::{Error, Protocol};
+use crate::{Error, Path, Protocol};
 
 /// The current state of an LMTP session.
 #[derive(Debug)]
@@ -43,15 +42,15 @@ pub(crate) enum SessionState {
     /// `LHLO` received and accepted. Ready for `MAIL FROM`.
     Greeted {
         /// The domain the client reported in `LHLO`.
-        client_domain: email_primitives::Domain,
+        client_domain: String,
     },
 
     /// `MAIL FROM` accepted. Ready for `RCPT TO`.
     HasSender {
         /// The domain from `LHLO`.
-        client_domain: email_primitives::Domain,
+        client_domain: String,
         /// The envelope sender.
-        sender: OwnedReversePath,
+        sender: Path,
         /// Parameters from the `MAIL FROM` command.
         mail_params: Vec<crate::command::MailParam>,
     },
@@ -59,28 +58,28 @@ pub(crate) enum SessionState {
     /// At least one `RCPT TO` accepted. Ready for more `RCPT TO` or `DATA`.
     HasRecipients {
         /// The domain from `LHLO`.
-        client_domain: email_primitives::Domain,
+        client_domain: String,
         /// The envelope sender.
-        sender: OwnedReversePath,
+        sender: Path,
         /// ESMTP parameters from `MAIL FROM`.
         mail_params: Vec<crate::command::MailParam>,
         /// Accepted recipients, in the order they were received.
         ///
         /// LMTP requires that per-recipient DATA responses are sent in the
         /// same order as the `RCPT TO` commands (RFC 2033 section 4.2).
-        recipients: Vec<EmailAddress>,
+        recipients: Vec<Path>,
     },
 
     /// `DATA` command received and `354` sent. Accumulating message data.
     Transferring {
         /// The domain from `LHLO`.
-        client_domain: email_primitives::Domain,
+        client_domain: String,
         /// The envelope sender.
-        sender: OwnedReversePath,
+        sender: Path,
         /// ESMTP parameters from `MAIL FROM`.
         mail_params: Vec<crate::command::MailParam>,
         /// The recipients awaiting per-message responses.
-        recipients: Vec<EmailAddress>,
+        recipients: Vec<Path>,
     },
 
     /// `QUIT` received; `221` sent; connection should be closed.
@@ -95,11 +94,11 @@ pub(crate) enum SessionState {
 #[derive(Debug)]
 pub struct Envelope {
     /// The `LHLO` domain, identifying the connecting client.
-    pub client_domain: email_primitives::Domain,
+    pub client_domain: String,
     /// The `MAIL FROM` reverse-path.
-    pub sender: OwnedReversePath,
+    pub sender: Path,
     /// The accepted `RCPT TO` addresses, in order.
-    pub recipients: Vec<EmailAddress>,
+    pub recipients: Vec<Path>,
     /// ESMTP parameters from the `MAIL FROM` command.
     pub mail_params: Vec<crate::command::MailParam>,
     /// Where the message came from, if the client told us with `XFORWARD`.
@@ -114,7 +113,7 @@ pub struct Envelope {
 #[derive(Debug, Clone)]
 pub struct RecipientResult {
     /// The recipient address.
-    pub recipient: EmailAddress,
+    pub recipient: Path,
     /// The reply to send to the client for this recipient.
     ///
     /// Must be a `2xx`, `4xx`, or `5xx` reply. The LMTP client will record
@@ -125,7 +124,7 @@ pub struct RecipientResult {
 impl RecipientResult {
     /// Record `reply` as the outcome for `recipient`.
     #[must_use]
-    pub const fn new(recipient: EmailAddress, reply: Reply) -> Self {
+    pub const fn new(recipient: Path, reply: Reply) -> Self {
         Self { recipient, reply }
     }
 }
@@ -195,7 +194,7 @@ impl<H: MessageHandler> Session<H> {
     /// client can do this at any time (RFC 5321 §4.1.4).
     ///
     /// The reply lists the extensions we support, if the client is `extended`.
-    fn hello(&mut self, client_domain: Domain, extended: bool) -> Reply {
+    fn hello(&mut self, client_domain: String, extended: bool) -> Reply {
         self.state = SessionState::Greeted { client_domain };
         self.origin = Origin::default();
         if !extended {
@@ -477,8 +476,8 @@ mod tests {
     use bytes::Bytes;
 
     use super::{Envelope, MessageHandler, RecipientResult, Session};
-    use crate::{Command, Error, Origin, Protocol, Reply, ReplyCode, Result};
-    use email_primitives::{EmailAddress, Message};
+    use crate::{Command, Error, Origin, Path, Protocol, Reply, ReplyCode, Result};
+    use email_primitives::Message;
 
     #[derive(Clone)]
     struct NoopHandler;
@@ -692,7 +691,7 @@ mod tests {
     /// The outcome is recorded against the recipient it was given for.
     #[test]
     fn recipient_result() {
-        let bob = EmailAddress::parse("bob@example.com").expect("address");
+        let (bob, _) = Path::parse("<bob@example.com>").expect("path");
         let result = RecipientResult::new(bob.clone(), Reply::ok());
         assert_eq!(result.recipient, bob);
         assert_eq!(result.reply.code, ReplyCode::OK);

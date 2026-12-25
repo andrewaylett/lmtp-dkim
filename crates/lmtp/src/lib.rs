@@ -67,6 +67,7 @@
 //! - [`codec`]   – tokio [`LinesCodec`][tokio_util::codec::LinesCodec]-based
 //!   framing for LMTP lines and the DATA body.
 //! - [`command`] – parsed representations of client commands.
+//! - [`path`] – sender and recipient addresses.
 //! - [`response`] – server response codes and reply text.
 //! - [`session`] – session state machine.
 //! - [`server`]  – TCP/Unix-socket listener that spawns sessions.
@@ -74,12 +75,14 @@
 pub mod client;
 pub mod codec;
 pub mod command;
+pub mod path;
 pub mod response;
 pub mod server;
 pub mod session;
 pub mod xforward;
 
 pub use command::Command;
+pub use path::Path;
 pub use response::{Reply, ReplyCode};
 pub use server::{Server, ServerConfig};
 pub use session::Session;
