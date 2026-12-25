@@ -60,17 +60,14 @@
 //! 50, the APF MUST NOT add ARC headers.
 //!
 //! [RFC 8617]: https://www.rfc-editor.org/rfc/rfc8617
-//! [RFC 7601]: https://www.rfc-editor.org/rfc/rfc7601
 //!
 //! # Module layout
 //!
 //! - [`headers`] – typed representations of ARC-Seal, ARC-Message-Signature,
 //!   and ARC-Authentication-Results.
-//! - [`auth_results`] – `Authentication-Results` header parsing per RFC 7601.
 //! - [`chain`] – chain validation logic.
 //! - [`seal`] – signing: construct and add an ARC set.
 
-pub mod auth_results;
 pub mod chain;
 pub mod headers;
 pub mod seal;

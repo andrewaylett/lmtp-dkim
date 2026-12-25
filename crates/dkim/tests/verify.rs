@@ -66,7 +66,7 @@ mod verify {
     async fn report(message: &str) -> String {
         let results = verify(message).await;
         assert_eq!(results.len(), 1);
-        results[0].to_auth_results_value()
+        results[0].to_method_result().to_string()
     }
 
     fn request(selector: &str) -> SignRequest {
@@ -91,7 +91,7 @@ mod verify {
         let results = verify(RFC8463).await;
         let reports: Vec<_> = results
             .iter()
-            .map(VerificationResult::to_auth_results_value)
+            .map(|result| result.to_method_result().to_string())
             .collect();
         assert_eq!(
             reports,

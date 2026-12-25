@@ -17,7 +17,7 @@ Internet MTA  ──LMTP──▶  lmtp-dkim  ──LMTP──▶  mailstore / n
                               ├─ verify all DKIM-Signature headers (RFC 6376)
                               ├─ validate existing ARC chain (RFC 8617)
                               ├─ evaluate SPF result (RFC 7208)
-                              ├─ add Authentication-Results header (RFC 7601)
+                              ├─ add Authentication-Results header (RFC 8601)
                               └─ ARC-seal: prepend AAR + AMS + AS headers
 ```
 
@@ -162,9 +162,9 @@ also lints the workflows with `arbitre`.
 | [RFC 5321] | Simple Mail Transfer Protocol                                                        |
 | [RFC 5322] | Internet Message Format                                                              |
 | [RFC 6376] | DomainKeys Identified Mail (DKIM) Signatures                                         |
-| [RFC 7601] | Message Header Field for Indicating Message Authentication Status                    |
 | [RFC 8301] | Cryptographic Algorithm and Key Usage Update to DomainKeys Identified Mail           |
 | [RFC 8463] | A New Cryptographic Signature Method for DomainKeys Identified Mail (DKIM) — Ed25519 |
+| [RFC 8601] | Message Header Field for Indicating Message Authentication Status                    |
 | [RFC 8617] | The Authenticated Received Chain (ARC) Protocol                                      |
 
 [pre-commit]: https://pre-commit.com
@@ -172,7 +172,7 @@ also lints the workflows with `arbitre`.
 [rfc 5321]: https://www.rfc-editor.org/rfc/rfc5321
 [rfc 5322]: https://www.rfc-editor.org/rfc/rfc5322
 [rfc 6376]: https://www.rfc-editor.org/rfc/rfc6376
-[rfc 7601]: https://www.rfc-editor.org/rfc/rfc7601
 [rfc 8301]: https://www.rfc-editor.org/rfc/rfc8301
 [rfc 8463]: https://www.rfc-editor.org/rfc/rfc8463
+[rfc 8601]: https://www.rfc-editor.org/rfc/rfc8601
 [rfc 8617]: https://www.rfc-editor.org/rfc/rfc8617

@@ -37,7 +37,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use email_primitives::{Domain, Header, HeaderValue, Message};
+use email_primitives::{Domain, Header, HeaderValue, Message, MethodResult};
 use tracing::warn;
 
 use crate::canonicalize::{
@@ -160,34 +160,29 @@ impl VerificationResult {
         }
     }
 
-    /// Format for inclusion in an `Authentication-Results` header per RFC 8601.
+    /// Convert for inclusion in an `Authentication-Results` header (RFC 8601
+    /// §2.7.1).
     ///
-    /// Example output:
+    /// Example output, once formatted:
     /// ```text
     /// dkim=pass header.d=example.com header.i=@example.com header.s=selector
     /// dkim=fail reason="body hash mismatch" header.d=example.com header.s=selector
     /// ```
     #[must_use]
-    pub fn to_auth_results_value(&self) -> String {
-        let mut out = format!("dkim={}", self.status.as_str());
-        if let Some(reason) = &self.reason {
-            out.push_str(" reason=");
-            out.push_str(&quoted_string(reason));
-        }
+    pub fn to_method_result(&self) -> MethodResult {
+        let mut result = MethodResult::new("dkim", self.status.as_str());
+        result.reason.clone_from(&self.reason);
         let properties = [
-            ("d", self.domain.as_ref().map(Domain::as_str)),
-            ("i", self.auid.as_deref()),
-            ("s", self.selector.as_deref()),
+            ("header.d", self.domain.as_ref().map(Domain::as_str)),
+            ("header.i", self.auid.as_deref()),
+            ("header.s", self.selector.as_deref()),
         ];
         for (name, value) in properties {
             if let Some(value) = value {
-                out.push_str(" header.");
-                out.push_str(name);
-                out.push('=');
-                out.push_str(&property_value(value));
+                result = result.with_property(name, value);
             }
         }
-        out
+        result
     }
 }
 
@@ -377,32 +372,6 @@ fn check_message(
     match signature.body_length {
         Some(limit) if body.len() < length => Err(Error::PartialBody(limit)),
         _ => Ok(()),
-    }
-}
-
-/// Quote text that may have come from the message (RFC 5322 §3.2.4). Anything
-/// that can't be represented is replaced, line breaks included.
-fn quoted_string(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            ' '..='~' => out.push(c),
-            _ => out.push('?'),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// Format a property's value, quoting it unless it is a token or an address
-/// (RFC 8601 §2.2).
-fn property_value(value: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.@^_`{|}~".contains(c);
-    if !value.is_empty() && value.chars().all(plain) {
-        value.to_owned()
-    } else {
-        quoted_string(value)
     }
 }
 

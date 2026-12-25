@@ -12,11 +12,13 @@
 //! | [RFC 5322] | Internet Message Format |
 //! | [RFC 6532] | Internationalized Email Headers (UTF-8 in headers) |
 //! | [RFC 2045] | MIME Part One: Format of Internet Message Bodies |
+//! | [RFC 8601] | Message Header Field for Indicating Message Authentication Status |
 //!
 //! [RFC 5321]: https://www.rfc-editor.org/rfc/rfc5321
 //! [RFC 5322]: https://www.rfc-editor.org/rfc/rfc5322
 //! [RFC 6532]: https://www.rfc-editor.org/rfc/rfc6532
 //! [RFC 2045]: https://www.rfc-editor.org/rfc/rfc2045
+//! [RFC 8601]: https://www.rfc-editor.org/rfc/rfc8601
 //!
 //! # Message structure
 //!
@@ -40,10 +42,12 @@
 //! # Module layout
 //!
 //! - [`address`] – email addresses and domain names
+//! - [`auth_results`] – contents of `Authentication-Results`
 //! - [`header`]  – header field types, folding/unfolding, ordered collections
 //! - [`message`] – top-level [`Message`] type combining headers and body
 
 pub mod address;
+pub mod auth_results;
 pub mod error;
 pub mod header;
 pub mod message;
@@ -54,6 +58,7 @@ pub use address::domain::Domain;
 pub use address::local_part::LocalPart;
 pub use address::owned_reverse_path::OwnedReversePath;
 pub use address::reverse_path::ReversePath;
+pub use auth_results::{AuthenticationResults, MethodResult};
 pub use error::Error;
 pub use header::{Header, HeaderName, HeaderValue, Headers};
 pub use message::{Message, MessageBody};
