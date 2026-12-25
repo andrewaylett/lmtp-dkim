@@ -316,6 +316,7 @@ dependencies = [
  "bytes",
  "email-primitives",
  "hickory-resolver",
+ "once_cell",
  "ring",
  "thiserror",
  "tokio",
