@@ -793,6 +793,7 @@ dependencies = [
  "bytes",
  "email-primitives",
  "futures-util",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
