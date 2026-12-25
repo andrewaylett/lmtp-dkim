@@ -45,13 +45,13 @@ use crate::canonicalize::{
     body_hash, canonicalize_body, canonicalize_header, canonicalize_headers,
 };
 use crate::key::PrivateKey;
-use crate::signature::{Canonicalization, DkimSignature};
+use crate::signature::{Canonicalization, DkimSignature, append_signature};
 use crate::{Error, Result};
 use email_primitives::address::Domain;
 
 /// Parameters for a DKIM signing operation.
 #[non_exhaustive]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SignRequest {
     /// `d=` – the signing domain. For DMARC it has to match the domain in
     /// `From:`, but DKIM itself doesn't mind.
@@ -148,6 +148,41 @@ impl Signer {
     /// - If the message has no `From:` header, or the request does not sign it.
     /// - If the private key signing operation fails.
     pub fn sign_with(&self, message: &Message, request: &SignRequest) -> Result<Message> {
+        let mut headers = Headers::new();
+        headers.push(self.signature_header(message, request, "DKIM-Signature", "v=1")?);
+        for header in message.headers.iter() {
+            headers.push(header.clone());
+        }
+        Ok(Message::new(headers, message.body.clone()))
+    }
+
+    /// The private key.
+    #[must_use]
+    pub const fn key(&self) -> &PrivateKey {
+        &self.private_key
+    }
+
+    /// The default signing parameters.
+    #[must_use]
+    pub const fn default_request(&self) -> &SignRequest {
+        &self.default_request
+    }
+
+    /// Construct the header field that signs a message, without adding it.
+    ///
+    /// ARC message signatures differ only in the name and in the first tag,
+    /// which is `v=1` for DKIM.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Signer::sign_with`].
+    pub fn signature_header(
+        &self,
+        message: &Message,
+        request: &SignRequest,
+        name: &str,
+        first_tag: &str,
+    ) -> Result<Header> {
         // RFC 6376 §5.4: the From header field MUST be signed.
         let from = HeaderName::new("From")?;
         if message.headers.get_last(&from).is_none() {
@@ -198,9 +233,9 @@ impl Signer {
         };
 
         // Step 4: build the DKIM-Signature header for inclusion in the hash input
-        let signing_val = dkim_sig.to_signing_input();
+        let signing_val = dkim_sig.to_signing_input_for(name, first_tag);
         let dkim_hdr_for_signing = Header::new(
-            HeaderName::new("DKIM-Signature").map_err(Error::Primitive)?,
+            HeaderName::new(name).map_err(Error::Primitive)?,
             HeaderValue::new(format!(" {signing_val}")).map_err(Error::Primitive)?,
         );
 
@@ -222,24 +257,12 @@ impl Signer {
         // Step 6: sign
         let signature_bytes = self.private_key.sign(&data)?;
 
-        // Step 7: rebuild DkimSignature with real b=
-        let dkim_sig_final = DkimSignature {
-            signature: signature_bytes,
-            ..dkim_sig
-        };
-
-        // Step 8: prepend completed DKIM-Signature header to message
-        let header_value = dkim_sig_final.to_tag_list();
-        let dkim_hdr = Header::new(
-            HeaderName::new("DKIM-Signature").map_err(Error::Primitive)?,
-            HeaderValue::new(format!(" {header_value}")).map_err(Error::Primitive)?,
-        );
-        let mut new_headers = Headers::new();
-        new_headers.push(dkim_hdr);
-        for h in message.headers.iter() {
-            new_headers.push(h.clone());
-        }
-        Ok(Message::new(new_headers, message.body.clone()))
+        // Step 7: fill in b=
+        let value = append_signature(signing_val, &signature_bytes);
+        Ok(Header::new(
+            HeaderName::new(name)?,
+            HeaderValue::new(format!(" {value}"))?,
+        ))
     }
 }
 
