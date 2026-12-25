@@ -16,6 +16,7 @@
 //! | `v` | RECOMMENDED | Version; if present must be `DKIM1` |
 //! | `k` | MAY | Key type: `rsa` (default) or `ed25519` (RFC 8463) |
 //! | `p` | MUST | Public key data (base64, empty string = key revoked) |
+//! | `h` | MAY | Acceptable hash algorithms (default: all) |
 //! | `n` | MAY | Human-readable notes |
 //! | `s` | MAY | Service type: `*` (default) or `email` |
 //! | `t` | MAY | Flags: `y` = testing mode, `s` = no subdomain AUID |
@@ -35,10 +36,14 @@
 //! `hickory-resolver` internal cache. This avoids repeated DNS lookups for
 //! the same key within its TTL window.
 
+use std::net::SocketAddr;
+
 use base64::Engine as _;
 use hickory_resolver::TokioResolver;
+use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
-use hickory_resolver::proto::rr::{RData, Record};
+use hickory_resolver::proto::rr::{Name, RData, Record};
 
 use crate::Error;
 use crate::Result;
@@ -94,8 +99,10 @@ impl DkimDnsRecord {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::Error::TagListParse`] on syntax errors, or
-    /// [`crate::Error::DnsPermError`] if the `p=` key is empty (revoked).
+    /// Returns [`crate::Error::TagListParse`] on syntax errors,
+    /// [`crate::Error::InvalidTag`] if the key isn't for signing email with
+    /// SHA-256, or [`crate::Error::DnsPermError`] if the `p=` key is empty
+    /// (revoked).
     pub fn parse(txt: &str) -> Result<Self> {
         let tags = TagList::parse(txt)?;
 
@@ -119,6 +126,10 @@ impl DkimDnsRecord {
                 });
             }
         };
+
+        // RFC 6376 §3.6.1: the key must not be used if these rule it out.
+        require_listed(&tags, "h", &["sha256"])?;
+        require_listed(&tags, "s", &["*", "email"])?;
 
         let p_value = tags.get("p").ok_or(Error::MissingTag("p"))?;
         if p_value.is_empty() {
@@ -197,22 +208,44 @@ impl DkimResolver {
         Ok(Self { inner })
     }
 
-    /// Look up the DKIM public key for `<selector>._domainkey.<domain>`.
+    /// Construct a new resolver that uses only the DNS server at `address`.
     ///
-    /// Parses the first TXT record found and returns the decoded key.
+    /// # Errors
+    ///
+    /// Returns an error if the resolver cannot be set up.
+    pub fn with_server(address: SocketAddr) -> Result<Self> {
+        let connections = [ConnectionConfig::udp(), ConnectionConfig::tcp()]
+            .map(|mut connection| {
+                connection.port = address.port();
+                connection
+            })
+            .to_vec();
+        let server = NameServerConfig::new(address.ip(), true, connections);
+        let config = ResolverConfig::from_parts(None, Vec::new(), vec![server]);
+        let inner = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .build()
+            .map_err(|e| Error::DnsTempError(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Look up the DKIM key record for `<selector>._domainkey.<domain>`.
+    ///
+    /// Parses the first TXT record found.
     ///
     /// # Errors
     ///
     /// - [`crate::Error::DnsTempError`] for transient failures (SERVFAIL, timeout).
-    /// - [`crate::Error::DnsPermError`] for NXDOMAIN or empty `p=` (revoked key).
-    /// - [`crate::Error::KeyDecode`] if the record is present but the key bytes are
-    ///   malformed.
+    /// - [`crate::Error::DnsPermError`] for NXDOMAIN, empty `p=` (revoked key), or
+    ///   a selector that isn't valid in DNS.
+    /// - Those of [`DkimDnsRecord::parse`] if the record can't be used.
     pub async fn lookup(
         &self,
         selector: &str,
         domain: &email_primitives::Domain,
-    ) -> Result<PublicKey> {
-        let query_name = domain.dkim_txt_name(selector);
+    ) -> Result<DkimDnsRecord> {
+        // Fully qualified, or the system's search domains could supply a key.
+        let query_name = Name::from_ascii(domain.dkim_txt_name(selector) + ".")
+            .map_err(|e| Error::DnsPermError(format!("invalid selector: {e}")))?;
         let lookup = self.inner.txt_lookup(query_name).await.map_err(|e| {
             let msg = e.to_string();
             if matches!(e, NetError::Dns(DnsError::NoRecordsFound(_))) {
@@ -225,7 +258,20 @@ impl DkimResolver {
         let txt = first_txt(lookup.answers())
             .ok_or_else(|| Error::DnsPermError("no TXT record found".to_owned()))?;
 
-        DkimDnsRecord::parse(&txt)?.into_public_key()
+        DkimDnsRecord::parse(&txt)
+    }
+}
+
+/// Check that a colon-separated tag, if present, lists one of `accepted`.
+fn require_listed(tags: &TagList, tag: &'static str, accepted: &[&str]) -> Result<()> {
+    match tags.get(tag) {
+        Some(list) if !list.split(':').any(|item| accepted.contains(&item.trim())) => {
+            Err(Error::InvalidTag {
+                tag,
+                reason: format!("key is not for use with {}", accepted.join(" or ")),
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -329,6 +375,22 @@ mod tests {
             .expect("valid");
         assert!(rec.flags.contains(&DnsFlag::Testing));
         assert!(rec.flags.contains(&DnsFlag::StrictSubdomains));
+    }
+
+    /// RFC 6376 §3.6.1: `h=` and `s=` restrict what a key may be used for.
+    #[test]
+    fn parse_restrictions() {
+        for (tags, usable) in [
+            ("h=sha256", true),
+            ("h=sha1 : sha256", true),
+            ("h=sha1", false),
+            ("s=*", true),
+            ("s=other:email", true),
+            ("s=other", false),
+        ] {
+            let result = DkimDnsRecord::parse(&format!("{tags}; p={}", ed25519_key_b64()));
+            assert_eq!(result.is_ok(), usable, "{tags}: {result:?}");
+        }
     }
 
     /// RFC 6376 §3.6.1: unrecognised flag values are ignored.

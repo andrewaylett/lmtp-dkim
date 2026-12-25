@@ -41,6 +41,9 @@ base64 = "0.23"
 # DNS – used to look up DKIM public keys (_domainkey TXT records, RFC 6376 §3.6)
 # and for SPF/DMARC lookups in the service.
 hickory-resolver = "0.26.0"
+# Not used directly. hickory only asks for once_cell's no_std locking, which
+# doesn't link without the implementation that an embedded target would supply.
+once_cell = { version = "1", features = ["std"] }
 
 # Error handling
 thiserror = "2"
