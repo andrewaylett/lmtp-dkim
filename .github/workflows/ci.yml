@@ -66,6 +66,12 @@ jobs:
     - name: Cache build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+    # Anonymous requests to GitHub's API are often refused, as runners share addresses.
+    - name: Install nextest
+      run: cargo nextest --version
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
     - name: Main Tests
       run: cargo nextest run --workspace --profile ci
 
