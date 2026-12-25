@@ -1,5 +1,6 @@
 use super::default_max_message_size;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 /// Miscellaneous server settings.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -15,6 +16,12 @@ pub(crate) struct ServerSettings {
     /// Defaults to 50 MiB.
     #[serde(default = "default_max_message_size")]
     pub max_message_size: usize,
+
+    /// Address and port of the DNS server to get keys from.
+    ///
+    /// Defaults to the system's.
+    #[serde(default)]
+    pub dns_server: Option<SocketAddr>,
 }
 
 impl ServerSettings {
@@ -31,6 +38,7 @@ impl Default for ServerSettings {
         Self {
             hostname: None,
             max_message_size: default_max_message_size(),
+            dns_server: None,
         }
     }
 }

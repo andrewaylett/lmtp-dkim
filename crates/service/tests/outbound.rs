@@ -1,22 +1,22 @@
-//! Runs the real binary in outbound mode, between a client and a stand-in relay.
+//! Tests of the real binary in outbound mode.
+
+#[cfg(test)]
+#[path = "support/service.rs"]
+mod service;
 
 #[cfg(test)]
 mod outbound {
     use std::fs;
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::Path;
-    use std::process::{Child, Command, Stdio};
-    use std::thread::{JoinHandle, sleep, spawn};
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+    use std::thread::{sleep, spawn};
     use std::time::{Duration, Instant};
 
-    use tempfile::{TempDir, tempdir};
+    use tempfile::tempdir;
 
-    /// The Ed25519 key from RFC 8463 appendix A.2.
-    const KEY: &str = "-----BEGIN PRIVATE KEY-----\n\
-        MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g\n\
-        -----END PRIVATE KEY-----\n";
+    use super::service::{ACCEPT, Service, command, converse, smtp_relay};
 
     const DKIM: &str = "[[dkim]]\n\
         domain = 'Example.com'\n\
@@ -25,96 +25,10 @@ mod outbound {
         signed_headers = ['from', 'from', 'subject']\n\
         expiry_secs = 600\n";
 
-    const ACCEPT: &str = "220 Hi\r\n250 relay\r\n250 OK\r\n250 OK\r\n250 OK\r\n354 Go\r\n";
-
-    /// The service, which is stopped when this is dropped.
-    struct Service {
-        child: Child,
-        dir: TempDir,
-    }
-
-    impl Service {
-        fn start(dir: TempDir, downstream: &str, dkim: &str) -> Self {
-            let child = command(dir.path(), downstream, dkim)
-                .spawn()
-                .expect("start service");
-            Self { child, dir }
-        }
-
-        /// Send a message to two recipients, returning the reply for each.
-        fn send(&self, message: &str) -> Vec<String> {
-            let mut stream = connect(&self.dir.path().join("in.sock"));
-            write!(
-                stream,
-                "LHLO client\r\nMAIL FROM:<alice@example.com>\r\n\
-                 RCPT TO:<bob@example.org>\r\nRCPT TO:<carol@example.org>\r\n\
-                 DATA\r\n{message}\r\n.\r\nQUIT\r\n"
-            )
-            .expect("send message");
-            let mut replies = String::new();
-            stream.read_to_string(&mut replies).expect("read replies");
-            let (_, replies) = replies.split_once("\r\n354 ").expect("DATA accepted");
-            let replies: Vec<_> = replies.lines().skip(1).map(ToOwned::to_owned).collect();
-            assert_eq!(replies.len(), 3, "two recipients and QUIT: {replies:?}");
-            replies.into_iter().take(2).collect()
-        }
-    }
-
-    impl Drop for Service {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    fn command(dir: &Path, downstream: &str, dkim: &str) -> Command {
-        fs::write(dir.join("key.pem"), KEY).expect("write key");
-        let config = format!(
-            "mode = 'outbound'\n[listen]\nsocket = 'in.sock'\n\
-             [server]\nhostname = 'mx.example.com'\n[downstream]\n{downstream}\n{dkim}"
-        );
-        fs::write(dir.join("config.toml"), config).expect("write config");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lmtp-dkim"));
-        command.args(["--config", "config.toml"]).current_dir(dir);
-        command
-    }
-
-    /// Connect to the service once it is ready.
-    fn connect(socket: &Path) -> UnixStream {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match UnixStream::connect(socket) {
-                Ok(stream) => return stream,
-                Err(e) => assert!(Instant::now() < deadline, "service not ready: {e}"),
-            }
-            sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// Give `replies` to a client, returning everything that it sends.
-    fn converse(mut stream: impl Read + Write, replies: &str) -> String {
-        stream.write_all(replies.as_bytes()).expect("reply");
-        let mut received = String::new();
-        stream.read_to_string(&mut received).expect("receive");
-        received
-    }
-
-    /// Start a relay for one connection. Returns its configuration too.
-    fn smtp_relay(last_reply: &str) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind relay");
-        let port = listener.local_addr().expect("relay address").port();
-        let replies = format!("{ACCEPT}{last_reply}\r\n221 Bye\r\n");
-        let relay = spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            converse(stream, &replies)
-        });
-        (format!("host = '127.0.0.1'\nport = {port}"), relay)
-    }
-
     /// Pass a message through the service, returning what reaches the relay.
     fn forward(message: &str) -> String {
         let (downstream, relay) = smtp_relay("250 Queued");
-        let service = Service::start(tempdir().expect("directory"), &downstream, DKIM);
+        let service = Service::start(tempdir().expect("directory"), "outbound", &downstream, DKIM);
         assert_eq!(service.send(message), ["250 Queued", "250 Queued"]);
         let received = relay.join().expect("relay");
         let (_, data) = received.split_once("DATA\r\n").expect("DATA sent");
@@ -187,7 +101,7 @@ mod outbound {
                 &format!("{ACCEPT}250 Stored\r\n552 Full\r\n221 Bye\r\n"),
             )
         });
-        let service = Service::start(dir, "socket = 'out.sock'", DKIM);
+        let service = Service::start(dir, "outbound", "socket = 'out.sock'", DKIM);
         assert_eq!(
             service.send("From: a@example.com\r\n\r\nHi"),
             ["250 Stored", "552 Full"]
@@ -206,6 +120,7 @@ mod outbound {
             let (downstream, relay) = smtp_relay("250 Queued\r\n250 Queued");
             let service = Service::start(
                 tempdir().expect("directory"),
+                "outbound",
                 &format!("{downstream}\n{protocol}"),
                 DKIM,
             );
@@ -223,6 +138,7 @@ mod outbound {
     fn relay_down() {
         let service = Service::start(
             tempdir().expect("directory"),
+            "outbound",
             "socket = 'missing.sock'",
             DKIM,
         );
@@ -242,7 +158,7 @@ mod outbound {
             .expect("free port")
             .port();
         let dir = tempdir().expect("directory");
-        let mut command = command(dir.path(), "socket = 'missing.sock'", DKIM);
+        let mut command = command(dir.path(), "outbound", "socket = 'missing.sock'", DKIM);
         let path = dir.path().join("config.toml");
         let config = fs::read_to_string(&path).expect("read config");
         let listen = format!("host = '127.0.0.1'\nport = {port}");
@@ -283,7 +199,7 @@ mod outbound {
             let dir = tempdir().expect("directory");
             // Were it to start anyway, this would stop it from listening.
             fs::create_dir(dir.path().join("in.sock")).expect("obstruct socket");
-            let output = command(dir.path(), "socket = 'out.sock'", &dkim)
+            let output = command(dir.path(), "outbound", "socket = 'out.sock'", &dkim)
                 .stdout(Stdio::null())
                 .output()
                 .expect("run service");

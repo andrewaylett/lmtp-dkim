@@ -17,13 +17,20 @@ pub(crate) struct ArcConfig {
     pub key_file: PathBuf,
 
     /// The authentication service identifier to use in
-    /// `ARC-Authentication-Results`. Typically the MX hostname.
+    /// `Authentication-Results` and `ARC-Authentication-Results`. Typically the
+    /// MX hostname.
     pub authserv_id: String,
 
-    /// Header fields to include in the ARC-Message-Signature `h=` list
-    /// beyond the required `ARC-Authentication-Results` and `From:`.
+    /// Identifiers of servers whose `Authentication-Results` we pass on, for
+    /// checks other than DKIM and ARC.
     ///
-    /// Default matches the DKIM recommended list.
+    /// They must delete any such headers that were there when the message
+    /// arrived, or anyone could forge them. Defaults to `authserv_id`.
+    #[serde(default)]
+    pub trusted_authserv_ids: Option<Vec<String>>,
+
+    /// Header fields to sign in `ARC-Message-Signature`. Must include `From`.
+    /// Any DKIM signatures are signed too.
     #[serde(default = "default_signed_headers")]
     pub signed_headers: Vec<String>,
 }

@@ -23,11 +23,11 @@ tracing-subscriber = { workspace = true }
 serde              = { workspace = true }
 toml               = { workspace = true }
 clap               = { workspace = true }
-hickory-resolver   = { workspace = true }
 anyhow             = { workspace = true }
 gethostname        = { workspace = true }
 
 [dev-dependencies]
+hickory-resolver = { workspace = true }
 tempfile = { workspace = true }
 tokio    = { workspace = true, features = ["test-util"] }
 

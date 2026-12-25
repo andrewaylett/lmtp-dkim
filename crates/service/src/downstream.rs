@@ -6,8 +6,10 @@ use std::time::Duration;
 use email_primitives::Message;
 use lmtp::client::{Protocol, deliver};
 use lmtp::session::{Envelope, RecipientResult};
+use lmtp::{Reply, ReplyCode};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::time::timeout;
+use tracing::{error, info};
 
 use crate::config::DownstreamConfig;
 
@@ -28,7 +30,29 @@ impl DownstreamClient {
     }
 
     /// Forward a message, returning one result for each recipient in `envelope`.
-    pub(crate) async fn deliver(
+    pub(crate) async fn forward(
+        &self,
+        envelope: &Envelope,
+        message: &Message,
+    ) -> Vec<RecipientResult> {
+        match self.deliver(envelope, message).await {
+            Ok(results) => {
+                info!(
+                    sender = %envelope.sender,
+                    recipients = results.len(),
+                    accepted = results.iter().filter(|r| r.reply.code.is_positive()).count(),
+                    "message forwarded"
+                );
+                results
+            }
+            Err(error) => {
+                error!(%error, "delivery to next hop failed");
+                defer(envelope, "4.4.1 Next hop unavailable")
+            }
+        }
+    }
+
+    async fn deliver(
         &self,
         envelope: &Envelope,
         message: &Message,
@@ -53,6 +77,20 @@ impl DownstreamClient {
 
 async fn connect<S>(attempt: impl Future<Output = io::Result<S>>) -> io::Result<S> {
     timeout(CONNECT_TIMEOUT, attempt).await?
+}
+
+/// Ask the client to try again later for every recipient.
+pub(crate) fn defer(envelope: &Envelope, reason: &str) -> Vec<RecipientResult> {
+    envelope
+        .recipients
+        .iter()
+        .map(|recipient| {
+            RecipientResult::new(
+                recipient.clone(),
+                Reply::new(ReplyCode::LOCAL_ERROR, reason),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
