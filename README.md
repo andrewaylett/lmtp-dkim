@@ -16,7 +16,7 @@ Internet MTA  ──LMTP──▶  lmtp-dkim  ──LMTP──▶  mailstore / n
                               │
                               ├─ verify all DKIM-Signature headers (RFC 6376)
                               ├─ validate existing ARC chain (RFC 8617)
-                              ├─ evaluate SPF result (RFC 7208)
+                              ├─ collect the MTA's SPF and DMARC results
                               ├─ add Authentication-Results header (RFC 8601)
                               └─ ARC-seal: prepend AAR + AMS + AS headers
 ```
@@ -26,6 +26,11 @@ or forwarding services that broke the original DKIM signatures.
 ARC ([RFC 8617]) lets each intermediary sign a record of the authentication
 state it observed, so that your mailstore can still reason about the original
 sender's reputation.
+
+SPF needs the address of the client that sent the message, which LMTP doesn't
+convey, so it's up to the MTA to check that and DMARC. It should record the
+results in an `Authentication-Results` header. They are copied to the header
+that this service adds, which replaces the MTA's.
 
 ### Outbound mode — DKIM-sign
 
@@ -87,6 +92,17 @@ selector    = "arc2024"
 key_file    = "/etc/lmtp-dkim/arc-ed25519.pem"
 authserv_id = "mx.example.com"
 ```
+
+The MTA's results are used only if they have the same `authserv_id`. If it goes
+by another name, list that in `trusted_authserv_ids`. Either way, the MTA must
+delete any header with a trusted name that was there when the message arrived,
+or anyone could forge one. OpenDKIM does so with `RemoveARAll yes`.
+
+Failed checks are recorded, but never stop a message from being delivered. It's
+for the next hop to decide what to do about them.
+
+DKIM and ARC keys are looked up with the system's DNS configuration. To use
+another server, set `dns_server = "127.0.0.1:53"` in the `[server]` section.
 
 ### Outbound example
 

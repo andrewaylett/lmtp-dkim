@@ -47,7 +47,7 @@ mod server_settings;
 
 use std::path::{Path, PathBuf};
 
-use arc::ArcConfig;
+pub(crate) use arc::ArcConfig;
 pub(crate) use dkim_signing::DkimSigningConfig;
 pub(crate) use downstream::DownstreamConfig;
 use serde::{Deserialize, Serialize};

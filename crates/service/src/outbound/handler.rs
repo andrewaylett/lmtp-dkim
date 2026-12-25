@@ -7,11 +7,10 @@ use dkim::key::PrivateKey;
 use dkim::{SignRequest, Signer};
 use email_primitives::{Domain, EmailAddress, HeaderName, Message};
 use lmtp::session::{Envelope, MessageHandler, RecipientResult};
-use lmtp::{Reply, ReplyCode};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 use crate::config::DkimSigningConfig;
-use crate::downstream::DownstreamClient;
+use crate::downstream::{DownstreamClient, defer};
 
 /// LMTP [`MessageHandler`] for the outbound pipeline.
 #[derive(Clone)]
@@ -74,21 +73,7 @@ impl MessageHandler for OutboundHandler {
                 return Ok(defer(&envelope, "4.7.5 Could not sign message"));
             }
         };
-        match self.inner.downstream.deliver(&envelope, &signed).await {
-            Ok(results) => {
-                info!(
-                    sender = %envelope.sender,
-                    recipients = results.len(),
-                    accepted = results.iter().filter(|r| r.reply.code.is_positive()).count(),
-                    "message forwarded"
-                );
-                Ok(results)
-            }
-            Err(error) => {
-                error!(%error, "delivery to next hop failed");
-                Ok(defer(&envelope, "4.4.1 Next hop unavailable"))
-            }
-        }
+        Ok(self.inner.downstream.forward(&envelope, &signed).await)
     }
 }
 
@@ -159,20 +144,6 @@ fn authors(message: &Message) -> email_primitives::Result<Vec<EmailAddress>> {
             || Ok(Vec::new()),
             |from| EmailAddress::parse_list(from.value.as_str()),
         )
-}
-
-/// Ask the client to try again later for every recipient.
-fn defer(envelope: &Envelope, reason: &str) -> Vec<RecipientResult> {
-    envelope
-        .recipients
-        .iter()
-        .map(|recipient| {
-            RecipientResult::new(
-                recipient.clone(),
-                Reply::new(ReplyCode::LOCAL_ERROR, reason),
-            )
-        })
-        .collect()
 }
 
 #[cfg(test)]
