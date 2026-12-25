@@ -5,8 +5,9 @@
 //! uses the extension with a before-queue filter (`smtpd_proxy_filter`), but
 //! otherwise only if `lmtp_send_xforward_command = yes`.
 //!
-//! There are other attributes, but we only ask for the two that SPF needs, by
-//! listing them in the reply to `LHLO` or `EHLO`.
+//! We only use the two attributes that SPF needs, but ask for them all so that we
+//! can pass them on. Otherwise, the next hop would log every message as having
+//! come from us.
 //!
 //! # Trust
 //!
@@ -16,10 +17,11 @@
 //!
 //! [XFORWARD_README]: https://www.postfix.org/XFORWARD_README.html
 
+use std::fmt;
 use std::net::IpAddr;
 
 /// The keyword and attributes to announce in the reply to `LHLO`.
-pub(crate) const EXTENSION: &str = "XFORWARD ADDR HELO";
+pub(crate) const EXTENSION: &str = "XFORWARD NAME ADDR PORT PROTO HELO IDENT SOURCE";
 
 const UNAVAILABLE: &str = "[UNAVAILABLE]";
 
@@ -33,14 +35,25 @@ pub struct Origin {
     ///
     /// It can be any printable ASCII. Anything else is replaced with `?`.
     pub helo: Option<String>,
+    /// Everything we were told, to be passed on.
+    attributes: Vec<Attribute>,
 }
 
 /// An attribute in an `XFORWARD` command.
-///
-/// The value is [`None`] if it was given as `[UNAVAILABLE]`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Attribute {
+pub struct Attribute {
+    name: &'static str,
+    /// The value as it was sent.
+    encoded: String,
+    value: Value,
+}
+
+/// What an attribute means to us.
+///
+/// The value is [`None`] if it was given as `[UNAVAILABLE]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Value {
     /// `ADDR`, for [`Origin::address`].
     Address(Option<IpAddr>),
     /// `HELO`, for [`Origin::helo`].
@@ -49,16 +62,38 @@ pub enum Attribute {
     Other,
 }
 
+impl fmt::Display for Attribute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}={}", self.name, self.encoded)
+    }
+}
+
 impl Origin {
     /// Set the given attributes, leaving any others as they were.
     pub(crate) fn update(&mut self, attributes: Vec<Attribute>) {
         for attribute in attributes {
-            match attribute {
-                Attribute::Address(address) => self.address = address,
-                Attribute::Helo(helo) => self.helo = helo,
-                Attribute::Other => {}
+            match &attribute.value {
+                Value::Address(address) => self.address = *address,
+                Value::Helo(helo) => self.helo.clone_from(helo),
+                Value::Other => {}
             }
+            self.attributes.retain(|old| old.name != attribute.name);
+            self.attributes.push(attribute);
         }
+    }
+
+    /// The commands that pass this on to a server that accepts the attributes in
+    /// `offered`, which is a list separated by spaces.
+    pub(crate) fn commands(&self, offered: &str) -> impl Iterator<Item = String> {
+        self.attributes
+            .iter()
+            .filter(|attribute| {
+                offered
+                    .split_ascii_whitespace()
+                    .any(|name| name.eq_ignore_ascii_case(attribute.name))
+            })
+            // One at a time, so that no command is too long.
+            .map(|attribute| format!("XFORWARD {attribute}"))
     }
 }
 
@@ -74,18 +109,24 @@ pub(crate) fn parse(parameters: &str) -> Option<Vec<Attribute>> {
 }
 
 fn parse_attribute(parameter: &str) -> Option<Attribute> {
-    let (name, value) = parameter.split_once('=')?;
-    let value = decode_xtext(value)?;
-    let value = Some(value).filter(|value| !value.eq_ignore_ascii_case(UNAVAILABLE));
-    match name.to_ascii_uppercase().as_str() {
-        "ADDR" => match value {
-            Some(value) => parse_address(&value).map(|address| Attribute::Address(Some(address))),
-            None => Some(Attribute::Address(None)),
-        },
-        "HELO" => Some(Attribute::Helo(value)),
-        "NAME" | "PORT" | "PROTO" | "IDENT" | "SOURCE" => Some(Attribute::Other),
-        _ => None,
-    }
+    let (name, encoded) = parameter.split_once('=')?;
+    let name = EXTENSION
+        .split(' ')
+        .skip(1)
+        .find(|known| name.eq_ignore_ascii_case(known))?;
+    let decoded = decode_xtext(encoded)?;
+    let decoded = Some(decoded).filter(|value| !value.eq_ignore_ascii_case(UNAVAILABLE));
+    let value = match (name, decoded) {
+        ("ADDR", None) => Value::Address(None),
+        ("ADDR", Some(address)) => Value::Address(Some(parse_address(&address)?)),
+        ("HELO", helo) => Value::Helo(helo),
+        _ => Value::Other,
+    };
+    Some(Attribute {
+        name,
+        encoded: encoded.to_owned(),
+        value,
+    })
 }
 
 fn parse_address(value: &str) -> Option<IpAddr> {
@@ -100,6 +141,9 @@ fn parse_address(value: &str) -> Option<IpAddr> {
 /// Decode a non-empty `xtext` value (RFC 3461 §4), in which `+` comes before
 /// the hexadecimal form of a byte.
 fn decode_xtext(value: &str) -> Option<String> {
+    if !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
     let mut bytes = value.bytes();
     let mut decoded = String::new();
     while let Some(byte) = bytes.next() {
@@ -120,14 +164,19 @@ fn decode_xtext(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attribute, Origin, parse};
+    use super::{Origin, Value, parse};
 
-    fn address(value: &str) -> Attribute {
-        Attribute::Address(Some(value.parse().expect("valid address")))
+    fn address(value: &str) -> Value {
+        Value::Address(Some(value.parse().expect("valid address")))
     }
 
-    fn helo(value: &str) -> Attribute {
-        Attribute::Helo(Some(value.to_owned()))
+    fn helo(value: &str) -> Value {
+        Value::Helo(Some(value.to_owned()))
+    }
+
+    fn values(parameters: &str) -> Vec<Value> {
+        let attributes = parse(parameters).expect(parameters);
+        attributes.into_iter().map(|a| a.value).collect()
     }
 
     /// `XFORWARD_README`: the names of attributes are case-insensitive, and an
@@ -137,18 +186,18 @@ mod tests {
         for (parameters, expected) in [
             ("ADDR=192.0.2.1", vec![address("192.0.2.1")]),
             ("addr=ipv6:2001:db8::1", vec![address("2001:db8::1")]),
-            ("ADDR=[UNAVAILABLE]", vec![Attribute::Address(None)]),
-            ("HELO=[unavailable]", vec![Attribute::Helo(None)]),
+            ("ADDR=[UNAVAILABLE]", vec![Value::Address(None)]),
+            ("HELO=[unavailable]", vec![Value::Helo(None)]),
             (
                 "ADDR=192.0.2.1 HELO=mail.example.com",
                 vec![address("192.0.2.1"), helo("mail.example.com")],
             ),
             (
                 "NAME=a PORT=1 PROTO=ESMTP IDENT=x SOURCE=REMOTE",
-                vec![Attribute::Other; 5],
+                vec![Value::Other; 5],
             ),
         ] {
-            assert_eq!(parse(parameters), Some(expected), "{parameters}");
+            assert_eq!(values(parameters), expected, "{parameters}");
         }
     }
 
@@ -163,6 +212,8 @@ mod tests {
             "ADDR=IPV6:192.0.2.1",
             "ADDR=mail.example.com",
             "HELO=+4",
+            "HELO=a\0",
+            "HELO=\u{e9}",
             "HELO=+4g",
             "OTHER=1",
             "ADDR=192.0.2.1 OTHER=1",
@@ -180,8 +231,8 @@ mod tests {
             ("a+3Db+7Ec", "a=b~c"),
             ("a+0Db+20c+C3+A9", "a?b?c??"),
         ] {
-            let parsed = parse(&format!("HELO={encoded}"));
-            assert_eq!(parsed, Some(vec![helo(decoded)]), "{encoded}");
+            let parsed = values(&format!("HELO={encoded}"));
+            assert_eq!(parsed, [helo(decoded)], "{encoded}");
         }
     }
 
@@ -189,11 +240,37 @@ mod tests {
     #[test]
     fn update() {
         let mut origin = Origin::default();
-        origin.update(vec![address("192.0.2.1"), helo("a")]);
-        origin.update(vec![helo("b")]);
+        let mut update = |parameters| {
+            origin.update(parse(parameters).expect(parameters));
+            origin.clone()
+        };
+        update("ADDR=192.0.2.1 HELO=a");
+        let origin = update("HELO=b");
         assert_eq!(origin.address, "192.0.2.1".parse().ok());
         assert_eq!(origin.helo.as_deref(), Some("b"));
-        origin.update(vec![Attribute::Address(None)]);
-        assert_eq!(origin.address, None);
+        assert_eq!(update("ADDR=[UNAVAILABLE]").address, None);
+    }
+
+    /// `XFORWARD_README`: only attributes that the server announces can be sent.
+    /// They're passed on exactly as they came.
+    #[test]
+    fn commands() {
+        let mut origin = Origin::default();
+        for parameters in [
+            "name=[UNAVAILABLE] ADDR=192.0.2.1 HELO=a",
+            "HELO=a+2Bb PORT=25",
+        ] {
+            origin.update(parse(parameters).expect(parameters));
+        }
+        let commands: Vec<_> = origin.commands(" NAME helo ADDR OTHER").collect();
+        assert_eq!(
+            commands,
+            [
+                "XFORWARD NAME=[UNAVAILABLE]",
+                "XFORWARD ADDR=192.0.2.1",
+                "XFORWARD HELO=a+2Bb"
+            ]
+        );
+        assert_eq!(origin.commands("").count(), 0);
     }
 }

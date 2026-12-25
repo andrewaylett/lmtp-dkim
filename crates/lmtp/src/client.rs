@@ -17,11 +17,12 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_util::codec::Framed;
+use tracing::debug;
 
 use crate::codec::CommandCodec;
 use crate::command::Command;
 use crate::session::{Envelope, RecipientResult};
-use crate::{Error, Protocol, Reply, ReplyCode, Result};
+use crate::{Error, Origin, Protocol, Reply, ReplyCode, Result};
 use email_primitives::Message;
 
 /// How long to wait for most replies, and for the message to be sent (RFC 5321
@@ -100,6 +101,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "5.6.3 Next hop does not support 8-bit messages",
             )));
         };
+        self.forward_origin(&envelope.origin, &hello.lines).await?;
         let reply = self.command(&mail).await?;
         if !reply.code.is_positive() {
             return Ok(everyone(refusal(reply)));
@@ -127,6 +129,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             self.data(protocol, &data, pending).await?;
         }
         Ok(replies)
+    }
+
+    /// Tell the server where the message came from, if it wants to know. It's not
+    /// worth refusing the message if that doesn't work.
+    async fn forward_origin(&mut self, origin: &Origin, hello: &[String]) -> Result<()> {
+        let Some(offered) = extension(hello, "XFORWARD") else {
+            return Ok(());
+        };
+        for command in origin.commands(offered) {
+            let reply = self.command(&command).await?;
+            debug!(command, code = %reply.code, "told next hop about client");
+        }
+        Ok(())
     }
 
     /// Send the message, replacing each of `pending` with its final reply.
@@ -280,29 +295,29 @@ fn settle(reply: Reply) -> Reply {
     }
 }
 
+/// Look for an extension in the reply to `LHLO` or `EHLO`, returning its
+/// parameters.
+fn extension<'a>(hello: &'a [String], keyword: &str) -> Option<&'a str> {
+    // The first line is the server's name, not an extension.
+    hello.iter().skip(1).find_map(|line| {
+        let (name, parameters) = line.split_once(' ').unwrap_or((line, ""));
+        name.eq_ignore_ascii_case(keyword).then_some(parameters)
+    })
+}
+
 /// Build the `MAIL` command, using what the server supports. Returns `None` if
 /// the message has 8-bit content that the server can't take (RFC 6152 §3).
 fn mail_command(envelope: &Envelope, data: &[u8], hello: &[String]) -> Option<String> {
-    let supports = |extension: &str| {
-        // The first line is the server's name, not an extension.
-        hello.iter().skip(1).any(|line| {
-            line.split_ascii_whitespace()
-                .next()
-                .is_some_and(|keyword| keyword.eq_ignore_ascii_case(extension))
-        })
-    };
     let mut command = Command::Mail {
         from: envelope.sender.clone(),
         parameters: Vec::new(),
     }
     .to_string();
     if !data.is_ascii() {
-        if !supports("8BITMIME") {
-            return None;
-        }
+        extension(hello, "8BITMIME")?;
         command.push_str(" BODY=8BITMIME");
     }
-    if supports("SIZE") {
+    if extension(hello, "SIZE").is_some() {
         command.push_str(" SIZE=");
         command.push_str(&data.len().to_string());
     }
@@ -347,7 +362,7 @@ mod tests {
 
     use super::{deliver, dot_stuff, has_bare_cr_or_lf, parse_reply_line};
     use crate::session::Envelope;
-    use crate::{Error, Path, Protocol, Result};
+    use crate::{Command, Error, Path, Protocol, Result};
     use email_primitives::Message;
 
     const HELLO: &str = "220 relay ready\r\n250-relay\r\n250-SIZE 1000\r\n250 8bitmime\r\n";
@@ -356,40 +371,42 @@ mod tests {
         Path::parse(input).expect("path").0
     }
 
-    /// Run one transaction with a server that has already sent `replies` and
-    /// then closed its side. Returns the replies for each recipient, and
-    /// everything the client sent.
+    fn envelope(recipients: &[&str]) -> Envelope {
+        Envelope {
+            client_domain: "client.example.com".to_owned(),
+            sender: path("<alice@example.com>"),
+            recipients: recipients.iter().map(|recipient| path(recipient)).collect(),
+            mail_params: Vec::new(),
+            origin: crate::Origin::default(),
+            all_or_none: false,
+        }
+    }
+
     async fn run(
         protocol: Protocol,
         replies: &str,
         recipients: &[&str],
         body: &[u8],
     ) -> (Result<Vec<String>>, String) {
-        run_with(protocol, false, replies, recipients, body).await
+        converse(protocol, &envelope(recipients), replies, body).await
     }
 
-    async fn run_with(
+    /// Run one transaction with a server that has already sent `replies` and
+    /// then closed its side. Returns the replies for each recipient, and
+    /// everything the client sent.
+    async fn converse(
         protocol: Protocol,
-        all_or_none: bool,
+        envelope: &Envelope,
         replies: &str,
-        recipients: &[&str],
         body: &[u8],
     ) -> (Result<Vec<String>>, String) {
         let (client, mut server) = duplex(0x1_0000);
         server.write_all(replies.as_bytes()).await.expect("write");
         server.shutdown().await.expect("shutdown");
 
-        let envelope = Envelope {
-            client_domain: "client.example.com".to_owned(),
-            sender: path("<alice@example.com>"),
-            recipients: recipients.iter().map(|recipient| path(recipient)).collect(),
-            mail_params: Vec::new(),
-            origin: crate::Origin::default(),
-            all_or_none,
-        };
         let raw = [b"Subject: x\r\n\r\n", body].concat();
         let message = Message::parse(&Bytes::from(raw)).expect("message");
-        let result = deliver(client, protocol, "mx.example.com", &envelope, &message)
+        let result = deliver(client, protocol, "mx.example.com", envelope, &message)
             .await
             .map(|results| {
                 results
@@ -455,11 +472,42 @@ mod tests {
         );
     }
 
+    /// `XFORWARD_README`: the next hop is told about the client between the hello
+    /// and `MAIL`. The message is sent even if it doesn't like what it hears.
+    #[tokio::test]
+    async fn origin_forwarded() {
+        let mut envelope = envelope(&["b@example.org"]);
+        let command = Command::parse("XFORWARD ADDR=192.0.2.1 HELO=mail").expect("command");
+        let Command::Xforward { attributes } = command else {
+            unreachable!("XFORWARD always produces the Xforward variant");
+        };
+        envelope.origin.update(attributes);
+        for (offered, expected) in [
+            (
+                "XFORWARD HELO ADDR",
+                "XFORWARD ADDR=192.0.2.1\r\nXFORWARD HELO=mail\r\n",
+            ),
+            ("PIPELINING", ""),
+        ] {
+            let mut replies = format!("220 Hi\r\n250-relay\r\n250 {offered}\r\n");
+            if !expected.is_empty() {
+                replies.push_str("501 No\r\n250 OK\r\n");
+            }
+            replies.push_str("250 OK\r\n250 OK\r\n354 Go\r\n250 Queued\r\n");
+            let (result, sent) = converse(Protocol::Smtp, &envelope, &replies, b"").await;
+            assert_eq!(result.expect("delivered"), ["b@example.org 250 Queued"]);
+            let expected = format!("EHLO mx.example.com\r\n{expected}MAIL ");
+            assert!(sent.starts_with(&expected), "sent {sent:?}");
+        }
+    }
+
     /// If the message has to go to everyone or nobody, one refusal is enough to
     /// stop it from being sent.
     #[tokio::test]
     async fn all_or_none() {
         let recipients = ["b@example.org", "c@example.org", "d@example.org"];
+        let mut envelope = envelope(&recipients);
+        envelope.all_or_none = true;
         for (replies, expected) in [
             ("250 OK\r\n550 No\r\n450 Later\r\n", "450 Later"),
             ("250 OK\r\n550 No\r\n551 Moved\r\n", "550 No"),
@@ -469,8 +517,7 @@ mod tests {
             ),
         ] {
             let replies = format!("{HELLO}250 OK\r\n{replies}");
-            let (result, sent) =
-                run_with(Protocol::Smtp, true, &replies, &recipients, b"hi\r\n").await;
+            let (result, sent) = converse(Protocol::Smtp, &envelope, &replies, b"hi\r\n").await;
             assert_eq!(
                 result.expect("replies"),
                 recipients.map(|recipient| format!("{recipient} {expected}"))
@@ -514,16 +561,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn silent_server_times_out() {
         let (client, _server) = duplex(1024);
-        let envelope = Envelope {
-            client_domain: "client.example.com".to_owned(),
-            sender: path("<>"),
-            recipients: Vec::new(),
-            mail_params: Vec::new(),
-            origin: crate::Origin::default(),
-            all_or_none: false,
-        };
         let message = Message::parse(&Bytes::from_static(b"\r\n")).expect("message");
-        let error = deliver(client, Protocol::Smtp, "mx", &envelope, &message)
+        let error = deliver(client, Protocol::Smtp, "mx", &envelope(&[]), &message)
             .await
             .expect_err("times out");
         assert!(

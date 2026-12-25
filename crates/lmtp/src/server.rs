@@ -437,7 +437,7 @@ mod tests {
                         MAIL FROM:<>\r\nXFORWARD HELO=a\r\nQUIT\r\n")
         .await;
         assert!(
-            out.contains("\r\n250 XFORWARD ADDR HELO\r\n"),
+            out.contains("\r\n250 XFORWARD NAME ADDR PORT PROTO HELO IDENT SOURCE\r\n"),
             "expected the extension to be announced, got: {out:?}"
         );
         let codes: Vec<_> = out
