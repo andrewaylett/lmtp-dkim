@@ -70,6 +70,10 @@ pub enum Error {
         source: dkim::Error,
     },
 
+    /// The keys took too long to fetch.
+    #[error("took too long")]
+    TooSlow,
+
     /// The chain can't have any more sets.
     #[error("no more ARC sets can be added")]
     Closed,

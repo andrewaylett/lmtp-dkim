@@ -6,6 +6,10 @@ mod dns;
 
 #[cfg(test)]
 mod seal {
+    use std::net::{SocketAddr, UdpSocket};
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use super::dns;
     use arc::{ArcSigner, ChainStatus, ChainValidation, ChainValidator, Error};
     use base64::Engine as _;
@@ -15,6 +19,7 @@ mod seal {
     use dkim::dns::DkimResolver;
     use dkim::key::PrivateKey;
     use email_primitives::{AuthenticationResults, Domain, Message, MethodResult};
+    use tokio::time::{Instant, pause, sleep};
 
     /// The key from RFC 8463 Appendix A.2.
     const PUBLIC_KEY: &str = "k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
@@ -157,5 +162,61 @@ mod seal {
             .await
             .expect_err("no From");
         assert!(matches!(error, Error::Sign(_)), "{error}");
+    }
+
+    /// Relay queries to `server`, taking four seconds over each.
+    async fn relay_slowly(socket: tokio::net::UdpSocket, server: SocketAddr) {
+        let socket = Arc::new(socket);
+        let mut query = [0; 4096];
+        while let Ok((length, client)) = socket.recv_from(&mut query).await {
+            let query = query[..length].to_vec();
+            let socket = Arc::clone(&socket);
+            tokio::spawn(async move {
+                sleep(Duration::from_secs(4)).await;
+                // This blocks, so that the clock doesn't run on.
+                let upstream = UdpSocket::bind("127.0.0.1:0").expect("bind");
+                upstream.send_to(&query, server).expect("query");
+                let mut answer = [0; 4096];
+                let length = upstream.recv(&mut answer).expect("answer");
+                let relayed = socket.send_to(&answer[..length], client).await;
+                relayed.expect("relay answer");
+            });
+        }
+    }
+
+    /// A long chain with slow DNS can't hold up a message for ever.
+    #[tokio::test]
+    async fn slow_dns() {
+        let names: Vec<_> = (0..8).map(|hop| format!("s{hop}")).collect();
+        let records: Vec<_> = names
+            .iter()
+            .map(|name| (format!("{name}._domainkey.example.org"), PUBLIC_KEY))
+            .collect();
+        let records: Vec<_> = records.iter().map(|(name, key)| (&**name, *key)).collect();
+        let server = dns::serve(&records);
+        let validator =
+            |server| ChainValidator::new(DkimResolver::with_server(server).expect("resolver"));
+
+        let fast = validator(server);
+        let mut message = parse(MESSAGE);
+        for name in &names {
+            let chain = fast.validate(&message).await;
+            let results = AuthenticationResults::new("mx.example.org");
+            let signer = signer(|request| request.selector.clone_from(name)).expect("signer");
+            message = signer.seal(&message, &chain, &results).expect("sealed");
+        }
+        assert_eq!(fast.validate(&message).await.status, ChainStatus::Pass);
+
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await;
+        let socket = socket.expect("bind");
+        let slow = validator(socket.local_addr().expect("address"));
+        tokio::spawn(relay_slowly(socket, server));
+        // Not before now, as the clock would run on while waiting for `server`.
+        pause();
+        let start = Instant::now();
+        let chain = slow.validate(&message).await;
+        assert_eq!(start.elapsed().as_secs(), 20);
+        assert_eq!(chain.status, ChainStatus::Fail);
+        assert_eq!(chain.reason.as_deref(), Some("took too long"));
     }
 }

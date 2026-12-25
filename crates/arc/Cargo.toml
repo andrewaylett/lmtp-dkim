@@ -10,12 +10,13 @@ repository.workspace = true
 email-primitives  = { workspace = true }
 dkim              = { workspace = true }
 thiserror         = { workspace = true }
+tokio             = { workspace = true }
 
 [dev-dependencies]
 base64            = { workspace = true }
 bytes             = { workspace = true }
 hickory-resolver  = { workspace = true }
-tokio             = { workspace = true }
+tokio             = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -35,9 +35,10 @@
 //! populate that header, including the `header.i`, `header.d`, and
 //! `header.s` result properties.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use email_primitives::{Domain, Header, HeaderValue, Message, MethodResult};
+use tokio::time::{Instant, timeout_at};
 use tracing::warn;
 
 use crate::canonicalize::{
@@ -50,6 +51,10 @@ use crate::{Error, Result};
 /// Most signatures checked in one message. Each needs a DNS query and a pass over
 /// the message, so there has to be a limit (RFC 6376 §8.4).
 const MAX_SIGNATURES: usize = 10;
+
+/// How long to spend on one message. The client is waiting, and Postfix gives a
+/// content filter 100 seconds before the queue.
+const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 /// The outcome of verifying a single `DKIM-Signature`.
 ///
@@ -203,7 +208,8 @@ impl Verifier {
     /// Returns a [`VerificationResult`] for each signature, in the order the
     /// `DKIM-Signature` headers appear (top to bottom).
     ///
-    /// Only the first ten are checked. If the message contains no
+    /// Only the first ten are checked, and any that take us past a time limit are
+    /// reported as temporary failures. If the message contains no
     /// `DKIM-Signature` headers, returns a single-element vec containing
     /// [`VerificationResult::none()`].
     pub async fn verify(&self, message: &Message) -> Vec<VerificationResult> {
@@ -211,11 +217,15 @@ impl Verifier {
             .headers
             .iter()
             .filter(|header| header.name.as_str().eq_ignore_ascii_case("DKIM-Signature"));
+        let deadline = Instant::now() + TIME_LIMIT;
         let mut results = Vec::new();
         for header in headers.by_ref().take(MAX_SIGNATURES) {
             results.push(match DkimSignature::parse(&header.value.unfold()) {
                 Ok(signature) => {
-                    let outcome = self.verify_signature(&signature, header, message).await;
+                    let verified = self.verify_signature(&signature, header, message);
+                    let outcome = timeout_at(deadline, verified)
+                        .await
+                        .unwrap_or_else(|_| Err(Error::DnsTempError("took too long".to_owned())));
                     VerificationResult::new(Some(signature), outcome)
                 }
                 Err(error) => VerificationResult::new(None, Err(error)),
