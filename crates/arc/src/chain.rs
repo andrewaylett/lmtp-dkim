@@ -15,6 +15,8 @@
 //! The optional step of finding out how many of the older message signatures are
 //! still valid (`oldest-pass`) isn't implemented.
 
+use std::time::Duration;
+
 use dkim::canonicalize::canonicalize_header;
 use dkim::dns::DkimResolver;
 use dkim::signature::CanonicalizationAlgorithm::Relaxed;
@@ -22,9 +24,14 @@ use dkim::signature::without_signature;
 use dkim::tag_list::TagList;
 use dkim::{DkimSignature, Verifier};
 use email_primitives::{Header, HeaderValue, Message, MethodResult};
+use tokio::time::timeout;
 
 use crate::headers::{ArcSeal, ArcSet, ChainStatus, instance, is_named};
 use crate::{Error, MAX_INSTANCE, Result};
+
+/// How long to spend on one message, which could have 50 sets. The client is
+/// waiting, and Postfix gives a content filter 100 seconds before the queue.
+const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 /// The outcome of validating the chain on a message.
 #[non_exhaustive]
@@ -72,7 +79,7 @@ impl ChainValidator {
         }
     }
 
-    /// Validate the ARC chain in `message`.
+    /// Validate the ARC chain in `message`. It fails if that takes too long.
     pub async fn validate(&self, message: &Message) -> ChainValidation {
         let newest = message
             .headers
@@ -93,7 +100,10 @@ impl ChainValidator {
             .any(|seal| seal.chain_status == ChainStatus::Fail);
         let next_instance = (newest < MAX_INSTANCE && !had_failed).then(|| newest + 1);
 
-        let (status, reason, sets) = match self.check(message, had_failed).await {
+        let (status, reason, sets) = match timeout(TIME_LIMIT, self.check(message, had_failed))
+            .await
+            .unwrap_or(Err(Error::TooSlow))
+        {
             Ok(sets) if sets.is_empty() => (ChainStatus::None, None, sets),
             Ok(sets) => (ChainStatus::Pass, None, sets),
             Err(error) => (ChainStatus::Fail, Some(error.to_string()), Vec::new()),

@@ -6,6 +6,9 @@ mod dns;
 
 #[cfg(test)]
 mod verify {
+    use std::net::UdpSocket;
+    use std::time::Duration;
+
     use super::dns;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -13,8 +16,9 @@ mod verify {
     use dkim::dns::DkimResolver;
     use dkim::key::PrivateKey;
     use dkim::signature::CanonicalizationAlgorithm::{Relaxed, Simple};
-    use dkim::{SignRequest, Signer, VerificationResult, Verifier};
+    use dkim::{SignRequest, Signer, VerificationResult, VerificationStatus, Verifier};
     use email_primitives::{Domain, Message};
+    use tokio::time::Instant;
 
     /// The keys from RFC 8463 Appendix A.2.
     const ED25519: &str = "v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
@@ -288,6 +292,27 @@ mod verify {
     async fn too_many_signatures() {
         let message = "DKIM-Signature: x\r\n".repeat(20) + "\r\n";
         assert_eq!(verify(&message).await.len(), 10);
+    }
+
+    /// A message doesn't take much longer than one signature does, even if the
+    /// DNS server never answers.
+    #[tokio::test(start_paused = true)]
+    async fn slow_dns() {
+        let server = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let address = server.local_addr().expect("address");
+        let resolver = DkimResolver::with_server(address).expect("resolver");
+        let signed = sign(&request("good"), "Hello\r\n");
+        let (signature, _) = signed.split_once("From:").expect("signed");
+        let message = signature.repeat(9) + &signed;
+        let message = Message::parse(&Bytes::from(message)).expect("message");
+
+        let start = Instant::now();
+        let results = Verifier::new(resolver).verify(&message).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(20));
+        assert_eq!(results.len(), 10);
+        for result in results {
+            assert_eq!(result.status, VerificationStatus::TempError);
+        }
     }
 
     /// The best result is reported, and the first of those that are equal.
