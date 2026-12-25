@@ -29,6 +29,12 @@ jobs:
     - name: Cache build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+    # Anonymous requests to GitHub's API are often refused, as runners share addresses.
+    - name: Install mutants
+      run: cargo mutants --version
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
     - run: cargo mutants -vV --in-place
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -60,6 +66,13 @@ jobs:
         git branch -av
         git diff "origin/${GITHUB_BASE_REF}.." | tee git.diff
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+    # Anonymous requests to GitHub's API are often refused, as runners share addresses.
+    - name: Install mutants
+      run: cargo mutants --version
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
     - name: Mutants
       run: |
         cargo mutants --no-shuffle -vV --in-diff git.diff
