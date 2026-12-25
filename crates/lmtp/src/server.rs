@@ -29,10 +29,13 @@
 //! receiver (or a [`tokio_util::sync::CancellationToken`]) to trigger graceful
 //! shutdown: stop accepting new connections, let in-flight sessions drain.
 
+use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, UnixListener};
+use tokio::time::sleep;
 use tokio_util::codec::{Framed, FramedParts};
 use tracing::{error, info, warn};
 
@@ -41,6 +44,9 @@ use crate::command::Command;
 use crate::response::ReplyCode;
 use crate::session::{MessageHandler, Session};
 use crate::{Error, Reply, Result};
+
+/// How long to wait after failing to accept a connection.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 trait ReadWriteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
 impl<S> ReadWriteStream for S where
@@ -99,12 +105,15 @@ impl<H: MessageHandler> Server<H> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the TCP bind fails.
+    /// Returns an error if the listener's address can't be read. Failing to accept
+    /// a connection doesn't stop the server.
     pub async fn serve_tcp(self, listener: TcpListener) -> Result<()> {
         let config = Arc::new(self.config);
         info!(addr = ?listener.local_addr()?, "LMTP server listening (TCP)");
         loop {
-            let (stream, peer_addr) = listener.accept().await?;
+            let Some((stream, peer_addr)) = accepted(listener.accept().await).await else {
+                continue;
+            };
             let config = Arc::clone(&config);
             let handler = self.handler.clone();
             tokio::spawn(async move {
@@ -120,12 +129,15 @@ impl<H: MessageHandler> Server<H> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the Unix socket `accept` call fails.
+    /// Doesn't currently return. Failing to accept a connection doesn't stop the
+    /// server.
     pub async fn serve_unix(self, listener: UnixListener) -> Result<()> {
         let config = Arc::new(self.config);
         info!("LMTP server listening (Unix socket)");
         loop {
-            let (stream, _) = listener.accept().await?;
+            let Some((stream, _)) = accepted(listener.accept().await).await else {
+                continue;
+            };
             let config = Arc::clone(&config);
             let handler = self.handler.clone();
             tokio::spawn(async move {
@@ -243,13 +255,36 @@ impl<H: MessageHandler> Server<H> {
     }
 }
 
+/// Unwrap a newly accepted connection. If there isn't one, waits until it is
+/// worth trying again.
+///
+/// Errors here are about one connection (the client gave up before we got to it)
+/// or are likely to pass (too many open files). A connection that can't be
+/// accepted for the latter reason stays queued, so without the delay the server
+/// would spin.
+async fn accepted<T>(result: io::Result<T>) -> Option<T> {
+    match result {
+        Ok(connection) => Some(connection),
+        Err(error) => {
+            warn!(%error, "failed to accept connection");
+            sleep(ACCEPT_RETRY_DELAY).await;
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-    use super::{Server, ServerConfig};
+    use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+    use tokio::time::Instant;
+
+    use super::{ACCEPT_RETRY_DELAY, ReadWriteStream, Server, ServerConfig, accepted};
     use crate::session::{Envelope, MessageHandler, RecipientResult};
     use crate::{Reply, Result};
     use email_primitives::Message;
@@ -300,6 +335,45 @@ mod tests {
             .await
             .expect("read server output");
         output
+    }
+
+    /// Failing to accept a connection isn't fatal, but does cause a pause.
+    #[tokio::test(start_paused = true)]
+    async fn accept_failure_pauses() {
+        let start = Instant::now();
+        assert_eq!(accepted(Ok("connection")).await, Some("connection"));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let failure = io::Error::other("too many open files");
+        assert_eq!(accepted::<()>(Err(failure)).await, None);
+        assert_eq!(start.elapsed(), ACCEPT_RETRY_DELAY);
+    }
+
+    /// The listeners keep going after their first client.
+    #[tokio::test]
+    async fn listeners_serve_repeatedly() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind TCP");
+        let address = tcp.local_addr().expect("address");
+        let dir = tempfile::tempdir().expect("directory");
+        let socket = dir.path().join("lmtp.sock");
+        let unix = UnixListener::bind(&socket).expect("bind Unix");
+        let server = || Server::new(ServerConfig::default(), OkHandler);
+        tokio::spawn(server().serve_tcp(tcp));
+        tokio::spawn(server().serve_unix(unix));
+
+        for _ in 0..2 {
+            quit(TcpStream::connect(address).await.expect("connect TCP")).await;
+            quit(UnixStream::connect(&socket).await.expect("connect Unix")).await;
+        }
+    }
+
+    /// Say goodbye straight away, checking that the server does the same.
+    async fn quit(mut stream: impl ReadWriteStream) {
+        stream.write_all(b"QUIT\r\n").await.expect("send");
+        stream.shutdown().await.expect("shutdown write");
+        let mut output = String::new();
+        stream.read_to_string(&mut output).await.expect("receive");
+        assert!(output.starts_with("220 "), "got: {output:?}");
+        assert!(output.contains("\r\n221 "), "got: {output:?}");
     }
 
     /// RFC 2033 §4: server sends 220 greeting on connect.
