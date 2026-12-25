@@ -39,7 +39,7 @@ use tokio::time::sleep;
 use tokio_util::codec::{Framed, FramedParts};
 use tracing::{error, info, warn};
 
-use crate::codec::{CommandCodec, DataCodec};
+use crate::codec::{CommandCodec, Data, DataCodec};
 use crate::command::Command;
 use crate::response::ReplyCode;
 use crate::session::{MessageHandler, Session};
@@ -231,7 +231,7 @@ impl<H: MessageHandler> Server<H> {
         data_parts.write_buf = write_buf;
         let mut data_framed = Framed::from_parts(data_parts);
 
-        let raw = match data_framed.next().await {
+        let data = match data_framed.next().await {
             None => {
                 return Err(Error::Io(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -239,10 +239,22 @@ impl<H: MessageHandler> Server<H> {
                 )));
             }
             Some(Err(e)) => return Err(e),
-            Some(Ok(b)) => b,
+            Some(Ok(data)) => data,
         };
 
-        let replies = session.receive_data(raw).await?;
+        let replies = match data {
+            Data::Message(raw) => session.receive_data(raw).await?,
+            Data::TooLarge => {
+                warn!(
+                    limit = config.max_message_size,
+                    "rejecting oversized message"
+                );
+                session.reject_data(&Reply::new(
+                    ReplyCode::STORAGE_EXCEEDED,
+                    "5.3.4 Message exceeds maximum size",
+                ))?
+            }
+        };
 
         // Switch back to CommandCodec, carrying over any buffered bytes.
         let FramedParts {
@@ -426,6 +438,34 @@ mod tests {
             out.contains("221 "),
             "expected 221 after recovery, got: {out:?}"
         );
+    }
+
+    /// RFC 1870 §6.3 and RFC 2033 §4.2: an oversized message is refused, for every
+    /// recipient if it's LMTP, and the session carries on.
+    #[tokio::test]
+    async fn oversized_message_refused() {
+        for (protocol, hello, expected) in [
+            (Protocol::Lmtp, "LHLO", vec!["354", "552", "552"]),
+            (Protocol::Smtp, "EHLO", vec!["354", "552"]),
+        ] {
+            let config = ServerConfig {
+                max_message_size: 20,
+                protocol,
+                ..ServerConfig::default()
+            };
+            let script = format!(
+                "{hello} client\r\nMAIL FROM:<a@example.com>\r\n\
+                 RCPT TO:<b@example.com>\r\nRCPT TO:<c@example.com>\r\nDATA\r\n\
+                 Subject: too long\r\n\r\nHi\r\n.\r\nMAIL FROM:<>\r\nQUIT\r\n"
+            );
+            let out = run_with(config, script.as_bytes()).await;
+            let codes: Vec<_> = out
+                .lines()
+                .map(|line| &line[..3])
+                .skip_while(|code| *code != "354")
+                .collect();
+            assert_eq!(codes, [expected, vec!["250", "221"]].concat(), "got {out}");
+        }
     }
 
     /// `XFORWARD_README`: 501 for bad syntax, and 503 before `LHLO` or during a

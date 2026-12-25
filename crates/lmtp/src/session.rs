@@ -401,6 +401,20 @@ impl<H: MessageHandler> Session<H> {
         response
     }
 
+    /// Refuse a message that was sent but never passed to
+    /// [`receive_data`](Self::receive_data), giving every recipient `reply`.
+    ///
+    /// Resets to [`SessionState::Greeted`] so the client can begin a new
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::OutOfSequence`] unless a message was expected.
+    pub fn reject_data(&mut self, reply: &Reply) -> Result<Vec<Reply>> {
+        let envelope = self.end_transfer()?;
+        Ok(self.combine(vec![reply.clone(); envelope.recipients.len()]))
+    }
+
     /// Receive the complete message body (after the client has been sent `354`)
     /// and invoke the [`MessageHandler`].
     ///
@@ -426,7 +440,12 @@ impl<H: MessageHandler> Session<H> {
     /// Resets to [`SessionState::Greeted`] so the client can begin
     /// a new transaction.
     pub async fn receive_data(&mut self, raw: bytes::Bytes) -> Result<Vec<Reply>> {
-        let mut replies = self.process(raw).await?;
+        let replies = self.process(raw).await?;
+        Ok(self.combine(replies))
+    }
+
+    /// Reduce the replies to the one that SMTP has room for.
+    fn combine(&self, mut replies: Vec<Reply>) -> Vec<Reply> {
         if self.protocol == Protocol::Smtp {
             // Reporting success would lose the mail of anyone who was refused.
             if let Some(refusal) = Reply::first_refusal(&replies) {
@@ -434,28 +453,13 @@ impl<H: MessageHandler> Session<H> {
             }
             replies.truncate(1);
         }
-        Ok(replies)
+        replies
     }
 
     /// Process a message, returning one [`Reply`] for each recipient.
     async fn process(&mut self, raw: bytes::Bytes) -> Result<Vec<Reply>> {
-        let SessionState::Transferring {
-            client_domain,
-            sender,
-            mail_params,
-            recipients,
-        } = std::mem::replace(&mut self.state, SessionState::Invalid)
-        else {
-            return Err(Error::OutOfSequence(
-                "receive_data called outside Transferring state".into(),
-            ));
-        };
-
-        self.state = SessionState::Greeted {
-            client_domain: client_domain.clone(),
-        };
-        let origin = std::mem::take(&mut self.origin);
-        let everyone = |reply| vec![reply; recipients.len()];
+        let envelope = self.end_transfer()?;
+        let everyone = |reply| vec![reply; envelope.recipients.len()];
 
         let message = match Message::parse(&raw) {
             Ok(message) => message,
@@ -471,14 +475,6 @@ impl<H: MessageHandler> Session<H> {
             ReplyCode::LOCAL_ERROR,
             "4.3.0 Failed to process message",
         ));
-        let envelope = Envelope {
-            client_domain,
-            sender,
-            recipients,
-            mail_params,
-            origin,
-            all_or_none: self.protocol == Protocol::Smtp,
-        };
         match self.handler.handle(envelope, message).await {
             Ok(results) => Ok(results.into_iter().map(|r| r.reply).collect()),
             Err(error) => {
@@ -486,6 +482,32 @@ impl<H: MessageHandler> Session<H> {
                 Ok(failure)
             }
         }
+    }
+
+    /// End the transaction once its message has arrived, returning the envelope.
+    fn end_transfer(&mut self) -> Result<Envelope> {
+        let SessionState::Transferring {
+            client_domain,
+            sender,
+            mail_params,
+            recipients,
+        } = std::mem::replace(&mut self.state, SessionState::Invalid)
+        else {
+            return Err(Error::OutOfSequence(
+                "message received outside Transferring state".into(),
+            ));
+        };
+        self.state = SessionState::Greeted {
+            client_domain: client_domain.clone(),
+        };
+        Ok(Envelope {
+            client_domain,
+            sender,
+            recipients,
+            mail_params,
+            origin: std::mem::take(&mut self.origin),
+            all_or_none: self.protocol == Protocol::Smtp,
+        })
     }
 }
 
