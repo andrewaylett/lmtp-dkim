@@ -26,6 +26,8 @@ crates/
   spf/                          SPF evaluation (RFC 7208)
   service/                      binary: inbound and outbound pipelines
 .github/workflows/ci.yml        CI: lint, test, build
+.github/workflows/fuzz.yml      CI: fuzzing
+fuzz/                           fuzz targets: see fuzz/AGENTS.md
 .github/workflows/deb.yml       CI: build and test the Debian package
 debian/                         Debian packaging
 .pre-commit-config.yaml         pre-commit hooks

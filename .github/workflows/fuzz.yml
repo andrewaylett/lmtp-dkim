@@ -1,0 +1,110 @@
+# Each target gets a minute on every pull request and every push to main: not
+# much at once, but it adds up. main-failures.yml watches this by its name.
+name: Fuzz
+
+on:
+  push:
+    branches:
+    - "main"
+    - "renovate/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # What cargo-fuzz builds with, pinned to a day so that the cache, which is
+  # keyed on rustc's version, stays valid. Renovate moves it weekly.
+  FUZZ_TOOLCHAIN: nightly-2026-12-14
+
+jobs:
+  build:
+    name: Build fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-14
+
+    steps:
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Rust (nightly)
+      run: rustup toolchain install "${FUZZ_TOOLCHAIN}" --profile minimal
+
+    - name: Cache build artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: |
+          .
+          fuzz
+        cache-directories: .bin
+        save-if: ${{ github.event_name == 'push' }}
+
+    - name: Build
+      run: |
+        cargo fuzz build --target x86_64-unknown-linux-gnu
+        mkdir fuzzers
+        for source in fuzz/fuzz_targets/*.rs; do
+          cp "fuzz/target/x86_64-unknown-linux-gnu/release/$(basename "$source" .rs)" fuzzers/
+        done
+      env:
+        # Anonymous requests to GitHub's API are often refused, as runners share addresses.
+        GITHUB_TOKEN: ${{ github.token }}
+
+    - id: targets
+      run: echo "targets=$(for f in fuzzers/*; do basename "$f"; done | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: fuzzers
+        path: fuzzers
+        if-no-files-found: error
+        retention-days: 3
+        overwrite: true
+
+  fuzz:
+    name: Fuzz
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+
+    steps:
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: fuzzers
+        path: fuzzers
+
+    - name: Fuzz
+      env:
+        TARGET: ${{ matrix.target }}
+        # What `cargo fuzz run` sets, since this runs the binary directly.
+        ASAN_OPTIONS: detect_odr_violation=0
+      run: |
+        chmod +x "fuzzers/${TARGET}"
+        mkdir -p "fuzz/corpus/${TARGET}" "fuzz/artifacts/${TARGET}"
+        "fuzzers/${TARGET}" -artifact_prefix="fuzz/artifacts/${TARGET}/" -max_total_time=60 "fuzz/corpus/${TARGET}" "fuzz/seeds/${TARGET}"
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      if: failure()
+      with:
+        name: fuzz-${{ matrix.target }}
+        path: fuzz/artifacts/

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = [
     "crates/email-primitives",
     "crates/lmtp",
@@ -74,6 +75,7 @@ unreachable_pub = "deny"
 unused_imports  = "deny"
 
 # Lint enforcement
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
 unfulfilled_lint_expectations = "deny"
 
 [workspace.lints.clippy]
@@ -115,4 +117,5 @@ wildcard_imports        = "deny"  # idiomatic in test modules (use super::*)
 [workspace.metadata.bin]
 cargo-binstall = { version = "1.18.1", locked = true }
 cargo-nextest = { version = "0.9.133", locked = true }
+cargo-fuzz = { version = "0.13.2", locked = true }
 cargo-mutants = { version = "27.0.0", locked = true }

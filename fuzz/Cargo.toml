@@ -1,0 +1,75 @@
+[package]
+name = "countersign-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arc = { path = "../crates/arc" }
+bytes = "1"
+dkim = { path = "../crates/dkim" }
+email-primitives = { path = "../crates/email-primitives" }
+libfuzzer-sys = "0.4"
+lmtp = { path = "../crates/lmtp" }
+spf = { path = "../crates/spf" }
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[[bin]]
+name = "address"
+path = "fuzz_targets/address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_results"
+path = "fuzz_targets/auth_results.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canonicalize"
+path = "fuzz_targets/canonicalize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "command"
+path = "fuzz_targets/command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data"
+path = "fuzz_targets/data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spf"
+path = "fuzz_targets/spf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tags"
+path = "fuzz_targets/tags.rs"
+test = false
+doc = false
+bench = false
