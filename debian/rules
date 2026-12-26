@@ -12,6 +12,8 @@ override_dh_auto_build:
 
 override_dh_auto_install:
 	install -D -m 0755 $(CARGO_TARGET_DIR)/release/lmtp-dkim debian/lmtp-dkim/usr/bin/lmtp-dkim
+	mkdir -p debian/lmtp-dkim/usr/share/doc/lmtp-dkim
+	debian/third-party-licences > debian/lmtp-dkim/usr/share/doc/lmtp-dkim/THIRD-PARTY-LICENCES
 
 # CI runs the tests before anything is released.
 override_dh_auto_test:

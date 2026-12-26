@@ -11,6 +11,7 @@ Vcs-Git: https://github.com/andrewaylett/lmtp-dkim.git
 # for rust-toolchain.toml, which is newer than Debian's.
 Build-Depends:
  debhelper-compat (= 13),
+ python3,
 
 Package: lmtp-dkim
 Architecture: any
