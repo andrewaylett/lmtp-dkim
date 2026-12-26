@@ -79,10 +79,6 @@ impl EmailAddress {
         let local_str = &s[..at];
         let domain_str = &s[at + 1..];
 
-        if local_str.is_empty() || domain_str.is_empty() {
-            return Err(Error::InvalidAddress(input.to_owned(), None));
-        }
-
         let local = local_part::parse_local_part(local_str)
             .ok_or_else(|| Error::InvalidAddress(input.to_owned(), None))?;
         let domain = Domain::parse(domain_str)
@@ -442,5 +438,66 @@ mod rfc5321_domain {
         let partial = Domain::parse("ample.com").expect("valid domain");
         let full = Domain::parse("example.com").expect("valid domain");
         assert!(!partial.is_parent_of(&full));
+    }
+}
+
+#[cfg(test)]
+mod rfc5322_quoted_string {
+    use super::EmailAddress;
+    use super::domain::Domain;
+    use super::local_part::parse_local_part;
+
+    /// RFC 5322 §3.2.4: qtext and quoted-pair, including SP and HTAB.
+    #[test]
+    fn accepted() {
+        for quoted in [r#""a b""#, r#""a\ b""#, "\"a\\\tb\"", r#""a\"b""#] {
+            assert!(parse_local_part(quoted).is_some(), "{quoted:?}");
+        }
+    }
+
+    /// RFC 5322 §3.2.4: no bare CR or LF, ASCII only, and nothing after the
+    /// closing quote.
+    #[test]
+    fn rejected() {
+        for quoted in [
+            "\"a\rb\"",
+            "\"a\nb\"",
+            "\"é\"",
+            "\"a\\\u{1}\"",
+            "\"a\\\rb\"",
+            "\"a\\é\"",
+            "\"a\"b",
+        ] {
+            assert!(parse_local_part(quoted).is_none(), "{quoted:?}");
+        }
+    }
+
+    /// RFC 5321 §4.5.3.1.2 and RFC 1035 §2.3.4: a label is at most 63 octets,
+    /// and a domain at most 253 as text.
+    #[test]
+    fn domain_length_limits() {
+        let label = "a".repeat(63);
+        Domain::parse(&label).expect("within limits");
+        Domain::parse(&"a".repeat(64)).expect_err("outside limits");
+
+        let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(longest.len(), 253);
+        Domain::parse(&longest).expect("within limits");
+        Domain::parse(&format!("{longest}a")).expect_err("outside limits");
+    }
+
+    /// RFC 1123 §2.1: hyphens are the only punctuation inside a label.
+    #[test]
+    fn label_characters() {
+        EmailAddress::parse("user@a-b.example").expect("within limits");
+        EmailAddress::parse("user@a_b.example").expect_err("outside limits");
+    }
+
+    /// RFC 5321 §4.1.2: the reverse path is in angle brackets, and may be empty.
+    #[test]
+    fn reverse_path_display() {
+        let address = EmailAddress::parse("user@example.com").expect("valid address");
+        assert_eq!(address.as_reverse_path().to_string(), "<user@example.com>");
+        assert_eq!(super::reverse_path::ReversePath::Null.to_string(), "<>");
     }
 }

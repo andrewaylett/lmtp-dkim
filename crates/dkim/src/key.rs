@@ -421,3 +421,20 @@ mod tests {
         assert_eq!(key.algorithm(), crate::signature::Algorithm::Ed25519Sha256);
     }
 }
+
+#[cfg(test)]
+mod debug {
+    use super::{PrivateKey, PublicKey};
+    use ring::signature::{ED25519, Ed25519KeyPair, UnparsedPublicKey};
+
+    #[test]
+    fn names_the_algorithm_and_hides_the_key() {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).expect("valid seed");
+        assert_eq!(
+            format!("{:?}", PrivateKey::Ed25519(pair)),
+            "PrivateKey::Ed25519(...)"
+        );
+        let public = PublicKey::Ed25519(UnparsedPublicKey::new(&ED25519, vec![1; 32]));
+        assert_eq!(format!("{public:?}"), "PublicKey::Ed25519(...)");
+    }
+}

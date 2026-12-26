@@ -248,3 +248,15 @@ impl std::fmt::Display for Reply {
         f.write_str(&self.to_wire())
     }
 }
+
+#[cfg(test)]
+mod display {
+    use super::Reply;
+
+    #[test]
+    fn matches_the_wire_form() {
+        let reply = Reply::bad_sequence();
+        assert_ne!(reply.to_wire(), "");
+        assert_eq!(reply.to_string(), reply.to_wire());
+    }
+}

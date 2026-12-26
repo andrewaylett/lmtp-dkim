@@ -237,3 +237,16 @@ mod rfc5322_message {
         );
     }
 }
+
+#[cfg(test)]
+mod body_emptiness {
+    use super::Message;
+    use bytes::Bytes;
+
+    #[test]
+    fn body_with_content_is_not_empty() {
+        let message =
+            Message::parse(&Bytes::from_static(b"A: b\r\n\r\nhello\r\n")).expect("valid message");
+        assert!(!message.body.is_empty());
+    }
+}

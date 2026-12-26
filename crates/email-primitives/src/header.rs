@@ -391,23 +391,16 @@ impl Headers {
 /// Continuation lines (lines beginning with WSP after a `CRLF`) are included
 /// in the returned range per RFC 5322 §2.2.3 folding rules.
 fn find_header_end(input: &[u8], start: usize) -> Result<usize> {
-    let mut pos = start;
-    loop {
-        // Locate the next CRLF.
-        let crlf = input[pos..]
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or_else(|| Error::MalformedMessage {
-                reason: "header field not terminated with CRLF".to_owned(),
-            })?;
-        pos += crlf + 2; // advance past the CRLF
-
-        // If the next byte is WSP this is a fold; include the continuation.
-        match input.get(pos) {
-            Some(&b' ' | &b'\t') => {}
-            _ => return Ok(pos),
-        }
-    }
+    input[start..]
+        .windows(2)
+        .enumerate()
+        .filter(|(_, window)| window == b"\r\n")
+        .map(|(i, _)| start + i + 2)
+        // A line that starts with WSP is a fold, so the field carries on.
+        .find(|&end| !matches!(input.get(end), Some(b' ' | b'\t')))
+        .ok_or_else(|| Error::MalformedMessage {
+            reason: "header field not terminated with CRLF".to_owned(),
+        })
 }
 
 #[cfg(test)]
@@ -650,5 +643,34 @@ mod rfc5322_headers_parse {
         let input = Bytes::from_static(b"From: a\r\n\r\nHello\r\nWorld\r\n");
         let (_, body) = Headers::parse(&input).expect("valid headers");
         assert_eq!(&*body, b"Hello\r\nWorld\r\n");
+    }
+}
+
+#[cfg(test)]
+mod hashing_and_emptiness {
+    use super::{HeaderName, Headers};
+    use bytes::Bytes;
+    use std::hash::{BuildHasher, RandomState};
+
+    /// RFC 5322 §1.2.2: field names are case-insensitive, so hashes are too.
+    #[test]
+    fn hash_follows_equality() {
+        let state = RandomState::new();
+        let hash = |name| state.hash_one(HeaderName::new(name).expect("valid name"));
+        assert_eq!(hash("Subject"), hash("sUBJECT"));
+        assert_ne!(hash("Subject"), hash("From"));
+    }
+
+    #[test]
+    fn headers_are_empty_until_one_is_added() {
+        assert!(
+            Headers::parse(&Bytes::from_static(b"\r\n"))
+                .expect("no headers")
+                .0
+                .is_empty()
+        );
+        let (headers, _) =
+            Headers::parse(&Bytes::from_static(b"A: b\r\n\r\n")).expect("one header");
+        assert!(!headers.is_empty());
     }
 }

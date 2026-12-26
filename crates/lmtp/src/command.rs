@@ -148,7 +148,7 @@ impl Command {
 
         // Split verb from rest; verb is case-insensitive (RFC 5321 §2.4).
         let (verb, rest) = match line.find(|c: char| c.is_ascii_whitespace()) {
-            Some(i) => (&line[..i], line[i + 1..].trim_start()),
+            Some(i) => (&line[..i], line[i..].trim_start()),
             None => (line, ""),
         };
 
@@ -451,5 +451,27 @@ mod tests {
     #[test]
     fn parse_unknown_rejected() {
         Command::parse("FOOB example.com").expect_err("unknown verb rejected");
+    }
+}
+
+#[cfg(test)]
+mod verbs {
+    use super::Command;
+
+    /// RFC 5321 §4.1.1.6 and §4.1.1.9.
+    #[test]
+    fn noop_and_vrfy() {
+        assert!(matches!(Command::parse("NOOP"), Ok(Command::Noop)));
+        assert!(matches!(
+            Command::parse("VRFY alice"),
+            Ok(Command::Vrfy { query }) if query == "alice"
+        ));
+    }
+
+    /// RFC 5321 §4.1.1.2 and §4.1.1.3: the keywords are not interchangeable.
+    #[test]
+    fn mail_and_rcpt_need_their_own_keyword() {
+        Command::parse("MAIL XXXX:<a@example.com>").expect_err("wrong keyword");
+        Command::parse("RCPT XX:<a@example.com>").expect_err("wrong keyword");
     }
 }
