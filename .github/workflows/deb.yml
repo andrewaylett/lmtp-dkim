@@ -6,6 +6,7 @@ on:
     - "main"
     - "renovate/**"
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -67,15 +68,33 @@ jobs:
     timeout-minutes: 10
 
     steps:
+    - name: Install tools
+      run: |
+        apt-get update
+        apt-get install --yes --no-install-recommends apt-utils ca-certificates gnupg
+
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
     - name: Download the package
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: deb
+        path: packages
 
-    - name: Install it
+    # As it'll be published, but signed with a key that's thrown away.
+    - name: Install it from an apt repository
       run: |
+        GNUPGHOME=$(mktemp -d)
+        export GNUPGHOME
+        gpg --batch --passphrase '' --quick-generate-key 'CI test' rsa3072 sign 1d
+        .github/scripts/apt-repo.sh packages /srv/repo
+        printf '%s\n' 'Types: deb' 'URIs: file:/srv/repo' 'Suites: stable' 'Components: main' \
+          'Signed-By: /srv/repo/lmtp-dkim.asc' > /etc/apt/sources.list.d/lmtp-dkim.sources
         apt-get update
-        apt-get install --yes ./lmtp-dkim_*.deb
+        apt-get install --yes lmtp-dkim
         lmtp-dkim --help
 
   service:

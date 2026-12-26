@@ -214,9 +214,26 @@ cargo build --workspace
 
 ## Debian package
 
-The packaging is in `debian/`. CI builds a package for Debian 12 and later on
-amd64, and attaches it to each run as the `deb` artifact. To build one yourself
-on Debian, with [rustup](https://rustup.rs) installed:
+Releases are published to an apt repository for Debian 12 and later on amd64:
+
+```sh
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/lmtp-dkim.asc https://andrewaylett.github.io/lmtp-dkim/lmtp-dkim.asc
+sudo tee /etc/apt/sources.list.d/lmtp-dkim.sources <<EOF
+Types: deb
+URIs: https://andrewaylett.github.io/lmtp-dkim/
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/lmtp-dkim.asc
+EOF
+sudo apt update
+sudo apt install lmtp-dkim
+```
+
+New releases then arrive with `apt upgrade`.
+
+The packaging is in `debian/`. To build a package yourself on Debian, with
+[rustup](https://rustup.rs) installed:
 
 ```sh
 sudo apt install build-essential debhelper

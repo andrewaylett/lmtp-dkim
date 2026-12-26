@@ -221,6 +221,8 @@ mod rfc6376 {
 
 `debian/changelog` holds the version that apt compares. A release needs a new
 entry there, with the same version as `Cargo.toml`, which CI checks.
+Publishing a GitHub release tagged `v<version>` then adds the package to the apt
+repository on GitHub Pages.
 
 ## Pre-commit hooks
 
