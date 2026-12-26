@@ -1,0 +1,17 @@
+#!/usr/bin/make -f
+
+# debhelper changes HOME, which is where rustup looks for its toolchains.
+export RUSTUP_HOME ?= $(HOME)/.rustup
+export CARGO_TARGET_DIR = $(CURDIR)/debian/cargo-target
+
+%:
+	dh $@ --with installsysusers
+
+override_dh_auto_build:
+	cargo build --release --locked --package service
+
+override_dh_auto_install:
+	install -D -m 0755 $(CARGO_TARGET_DIR)/release/lmtp-dkim debian/lmtp-dkim/usr/bin/lmtp-dkim
+
+# CI runs the tests before anything is released.
+override_dh_auto_test:

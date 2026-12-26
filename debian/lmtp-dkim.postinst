@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = configure ]; then
+    # Keys live here. Only change what dpkg created, not the admin's choices.
+    if [ "$(stat -c '%U:%G %a' /etc/lmtp-dkim)" = "root:root 755" ]; then
+        chgrp lmtp-dkim /etc/lmtp-dkim
+        chmod 0750 /etc/lmtp-dkim
+    fi
+
+    # Move running instances to the new version. Nothing is started that wasn't.
+    if [ -n "$2" ] && [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload || true
+        deb-systemd-invoke try-restart 'lmtp-dkim@*.service' || true
+    fi
+fi

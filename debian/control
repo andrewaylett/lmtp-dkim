@@ -1,0 +1,26 @@
+Source: lmtp-dkim
+Section: mail
+Priority: optional
+Maintainer: Andrew Aylett <andrew@aylett.co.uk>
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/andrewaylett/lmtp-dkim
+Vcs-Browser: https://github.com/andrewaylett/lmtp-dkim
+Vcs-Git: https://github.com/andrewaylett/lmtp-dkim.git
+# cargo and rustc aren't listed: the compiler is the one that rustup installs
+# for rust-toolchain.toml, which is newer than Debian's.
+Build-Depends:
+ debhelper-compat (= 13),
+
+Package: lmtp-dkim
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Suggests:
+ openssl,
+ postfix,
+Description: DKIM signing and ARC sealing mail filter
+ Sits next to a mail server, speaking LMTP or SMTP. In outbound mode it adds
+ DKIM signatures. In inbound mode it checks DKIM, ARC and SPF, records the
+ results in an Authentication-Results header and seals the message with ARC.

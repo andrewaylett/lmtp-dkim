@@ -1,0 +1,17 @@
+lmtp-dkim for Debian
+====================
+
+Installing the package starts nothing. Each instance of the service reads its
+own configuration file, so that signing and checking can be set up separately:
+lmtp-dkim@NAME reads /etc/lmtp-dkim/NAME.toml.
+
+  1. Start from a file in /usr/share/doc/lmtp-dkim/examples/.
+  2. Put private keys in /etc/lmtp-dkim/, readable by the service:
+         chown root:lmtp-dkim dkim.pem && chmod 0640 dkim.pem
+  3. systemctl enable --now lmtp-dkim@NAME
+  4. journalctl -u lmtp-dkim@NAME
+
+To log more, use `systemctl edit lmtp-dkim@NAME` to set
+Environment=RUST_LOG=debug.
+
+Upgrades restart whatever is running, and don't touch /etc/lmtp-dkim/.
