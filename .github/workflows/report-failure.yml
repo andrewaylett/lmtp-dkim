@@ -10,6 +10,9 @@ on:
         description: What happened, in a few words. The run's URL is added.
         type: string
         required: true
+      run-url:
+        description: The run that failed, if it isn't the one calling this.
+        type: string
     secrets:
       fire-url:
         required: false
@@ -28,7 +31,7 @@ jobs:
         FIRE_URL: ${{ secrets.fire-url }}
         FIRE_TOKEN: ${{ secrets.fire-token }}
         SUMMARY: ${{ inputs.summary }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        RUN_URL: ${{ inputs.run-url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
       run: |
         if [ -z "$FIRE_URL" ] || [ -z "$FIRE_TOKEN" ]; then
           echo "::error::Set the CI_FAILURE_FIRE_URL and CI_FAILURE_FIRE_TOKEN repository secrets"

@@ -1,0 +1,30 @@
+# Nobody watches the checks that run when main changes, so report their
+# failures. This watches from outside, so those workflows need no changes.
+name: Report failures on main
+
+on:
+  # Safe here: nothing from the run that triggers this is checked out or run.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows:
+    - Rust CI
+    - Debian package
+    types:
+    - completed
+    branches:
+    - main
+
+permissions: {}
+
+jobs:
+  notify-failure:
+    # A pull request from a fork's main branch matches the branch filter too.
+    if: >-
+      github.event.workflow_run.event == 'push' && contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    permissions: {}
+    uses: $/.github/workflows/report-failure.yml
+    with:
+      summary: ${{ github.event.workflow_run.name }} failed on main
+      run-url: ${{ github.event.workflow_run.html_url }}
+    secrets:
+      fire-url: ${{ secrets.CI_FAILURE_FIRE_URL }}
+      fire-token: ${{ secrets.CI_FAILURE_FIRE_TOKEN }}
