@@ -201,11 +201,16 @@ impl Parser<'_> {
     fn word(&mut self, end: &str) -> Result<String> {
         let mut word = String::new();
         let mut quoted = false;
+        // An empty value is still a value if it's in quotes.
+        let mut was_quoted = false;
         while let Some(c) = self.0.next_if(|&c| {
             quoted || !(c.is_ascii_whitespace() || ";()".contains(c) || end.contains(c))
         }) {
             match c {
-                '"' => quoted = !quoted,
+                '"' => {
+                    quoted = !quoted;
+                    was_quoted = true;
+                }
                 '\\' if quoted => word.extend(self.0.next()),
                 _ => word.push(c),
             }
@@ -213,7 +218,7 @@ impl Parser<'_> {
         if quoted {
             return Err(malformed("unterminated quoted string"));
         }
-        if word.is_empty() {
+        if word.is_empty() && !was_quoted {
             return Err(malformed("missing value"));
         }
         Ok(word)
@@ -222,9 +227,10 @@ impl Parser<'_> {
     /// A word that needn't ever be quoted, in lower case.
     fn keyword(&mut self, end: &str) -> Result<String> {
         let word = self.word(end)?;
-        if !word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        if word.is_empty()
+            || !word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
         {
             return Err(malformed("invalid keyword"));
         }
@@ -321,6 +327,23 @@ mod tests {
     }
 
     /// RFC 8601 Appendix B.5: several results, with a comment.
+    /// RFC 5322 §3.2.4: a quoted string may be empty, but a name may not.
+    #[test]
+    fn empty_quoted_strings() {
+        let parsed = parse("example.org; spf=pass reason=\"\" smtp.mailfrom=\"\"");
+        assert_eq!(parsed.results[0].reason.as_deref(), Some(""));
+        assert_eq!(
+            parsed.results[0].properties,
+            [("smtp.mailfrom".to_owned(), String::new())]
+        );
+        assert_eq!(
+            parse(&parsed.to_string()),
+            parsed,
+            "should read what it wrote"
+        );
+        AuthenticationResults::parse("example.org; \"\"=pass").expect_err("empty method");
+    }
+
     #[test]
     fn several_results() {
         let parsed = parse(
