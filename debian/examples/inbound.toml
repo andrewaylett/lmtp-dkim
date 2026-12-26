@@ -1,5 +1,5 @@
-# Check and ARC-seal incoming mail. Copy to /etc/lmtp-dkim/inbound.toml, then
-# run `systemctl enable --now lmtp-dkim@inbound`.
+# Check and ARC-seal incoming mail. Copy to /etc/countersign/inbound.toml, then
+# run `systemctl enable --now countersign@inbound`.
 mode = "inbound"
 
 [listen]
@@ -14,5 +14,5 @@ port = 10023
 [arc]
 domain = "example.com"
 selector = "arc2026"
-key_file = "/etc/lmtp-dkim/arc.pem"
+key_file = "/etc/countersign/arc.pem"
 authserv_id = "mx.example.com"

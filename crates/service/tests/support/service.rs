@@ -73,7 +73,7 @@ pub(crate) fn command(dir: &Path, mode: &str, downstream: &str, rest: &str) -> C
          [downstream]\n{downstream}\n[server]\nhostname = 'mx.example.com'\n{rest}"
     );
     fs::write(dir.join("config.toml"), config).expect("write config");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_lmtp-dkim"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_countersign"));
     command.args(["--config", "config.toml"]).current_dir(dir);
     command
 }

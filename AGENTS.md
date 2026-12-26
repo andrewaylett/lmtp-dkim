@@ -1,11 +1,11 @@
-# Agent guidance for lmtp-dkim
+# Agent guidance for countersign
 
 This document is for AI agents and automated tools working on this repository.
 Humans: see [README.md](README.md).
 
 ## Project purpose
 
-`lmtp-dkim` is an async Rust email signing and verification service. It
+`countersign` is an async Rust email signing and verification service. It
 listens for LMTP connections and:
 
 - **Inbound**: validates DKIM signatures, validates the ARC chain, adds an

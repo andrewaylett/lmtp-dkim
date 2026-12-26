@@ -92,10 +92,10 @@ jobs:
         gpg --batch --passphrase '' --quick-generate-key 'CI test' rsa3072 sign 1d
         .github/scripts/apt-repo.sh packages /srv/repo
         printf '%s\n' 'Types: deb' 'URIs: file:/srv/repo' 'Suites: stable' 'Components: main' \
-          'Signed-By: /srv/repo/lmtp-dkim.asc' > /etc/apt/sources.list.d/lmtp-dkim.sources
+          'Signed-By: /srv/repo/countersign.asc' > /etc/apt/sources.list.d/countersign.sources
         apt-get update
-        apt-get install --yes lmtp-dkim
-        lmtp-dkim --help
+        apt-get install --yes countersign
+        countersign --help
 
   service:
     name: Run under systemd
@@ -118,25 +118,25 @@ jobs:
 
     - name: Install and sign a message
       run: |
-        sudo apt-get install --yes ./out/lmtp-dkim_*.deb
+        sudo apt-get install --yes ./out/countersign_*.deb
         sudo debian/tests/smoke
 
     - name: Upgrade while running
       run: |
-        sudo systemctl enable --now lmtp-dkim@smoke
-        before=$(systemctl show --property MainPID --value lmtp-dkim@smoke)
-        dpkg-deb --raw-extract out/lmtp-dkim_*.deb newer
+        sudo systemctl enable --now countersign@smoke
+        before=$(systemctl show --property MainPID --value countersign@smoke)
+        dpkg-deb --raw-extract out/countersign_*.deb newer
         sed -i 's/^Version: .*/&+upgrade/' newer/DEBIAN/control
         dpkg-deb --root-owner-group --build newer newer.deb
         sudo apt-get install --yes ./newer.deb
-        after=$(systemctl show --property MainPID --value lmtp-dkim@smoke)
+        after=$(systemctl show --property MainPID --value countersign@smoke)
         echo "process $before -> $after"
         test "$before" != "$after"
-        systemctl is-active lmtp-dkim@smoke
-        sudo test -f /etc/lmtp-dkim/smoke.toml
+        systemctl is-active countersign@smoke
+        sudo test -f /etc/countersign/smoke.toml
 
     - name: Remove and purge
       run: |
-        sudo apt-get purge --yes lmtp-dkim
-        if systemctl is-active lmtp-dkim@smoke; then exit 1; fi
-        sudo test -f /etc/lmtp-dkim/smoke.pem
+        sudo apt-get purge --yes countersign
+        if systemctl is-active countersign@smoke; then exit 1; fi
+        sudo test -f /etc/countersign/smoke.pem

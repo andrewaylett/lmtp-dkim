@@ -14,7 +14,7 @@ cp "$packages"/*.deb "$out/pool/"
 gzip -9nk "$suite/main/binary-amd64/Packages"
 # Written outside the suite, or it would list itself.
 apt-ftparchive \
-    -o APT::FTPArchive::Release::Origin=lmtp-dkim \
+    -o APT::FTPArchive::Release::Origin=countersign \
     -o APT::FTPArchive::Release::Suite=stable \
     -o APT::FTPArchive::Release::Codename=stable \
     -o APT::FTPArchive::Release::Components=main \
@@ -23,4 +23,4 @@ apt-ftparchive \
 mv "$out/Release" "$suite/Release"
 gpg --batch --armor --detach-sign --output "$suite/Release.gpg" "$suite/Release"
 gpg --batch --clearsign --output "$suite/InRelease" "$suite/Release"
-gpg --batch --armor --export > "$out/lmtp-dkim.asc"
+gpg --batch --armor --export > "$out/countersign.asc"

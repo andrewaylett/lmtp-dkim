@@ -40,11 +40,11 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ github.event.release.tag_name }}
       run: |
-        if [ ! -f "lmtp-dkim_${TAG#v}_amd64.deb" ]; then
-          echo "Tag $TAG doesn't match the package:" lmtp-dkim_*.deb
+        if [ ! -f "countersign_${TAG#v}_amd64.deb" ]; then
+          echo "Tag $TAG doesn't match the package:" countersign_*.deb
           exit 1
         fi
-        gh release upload "$TAG" lmtp-dkim_*.deb --clobber --repo "$GITHUB_REPOSITORY"
+        gh release upload "$TAG" countersign_*.deb --clobber --repo "$GITHUB_REPOSITORY"
 
   pages:
     name: Publish the apt repository
@@ -77,6 +77,8 @@ jobs:
           while read -r tag; do
             gh release download "$tag" --pattern '*.deb' --dir packages
           done
+        # v0.1.0 was released under the old name, which the repository no longer offers.
+        rm -f packages/lmtp-dkim_*.deb
 
     - name: Install apt-ftparchive
       run: |
@@ -116,9 +118,9 @@ jobs:
         apt-get update
         apt-get install --yes ca-certificates curl
         install -d /etc/apt/keyrings
-        curl -fsSLo /etc/apt/keyrings/lmtp-dkim.asc https://andrewaylett.github.io/lmtp-dkim/lmtp-dkim.asc
-        printf '%s\n' 'Types: deb' 'URIs: https://andrewaylett.github.io/lmtp-dkim/' 'Suites: stable' \
-          'Components: main' 'Signed-By: /etc/apt/keyrings/lmtp-dkim.asc' > /etc/apt/sources.list.d/lmtp-dkim.sources
+        curl -fsSLo /etc/apt/keyrings/countersign.asc https://aylett.github.io/countersign/countersign.asc
+        printf '%s\n' 'Types: deb' 'URIs: https://aylett.github.io/countersign/' 'Suites: stable' \
+          'Components: main' 'Signed-By: /etc/apt/keyrings/countersign.asc' > /etc/apt/sources.list.d/countersign.sources
         apt-get update --error-on=any
-        apt-get install --yes lmtp-dkim
-        lmtp-dkim --help
+        apt-get install --yes countersign
+        countersign --help
