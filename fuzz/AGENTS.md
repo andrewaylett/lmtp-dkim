@@ -21,6 +21,9 @@ cargo +nightly fuzz run --target x86_64-unknown-linux-gnu message \
 
 - `seeds/` is committed and holds every crash found so far, plus examples of
   real input. `corpus/` and `artifacts/` are not committed.
+- CI keeps each target's corpus in the Actions cache. Pushes to `main` add to
+  it and minimise it, and pull requests start from it. GitHub drops a cache
+  that nothing has read for a week, which only loses the head start.
 - A crash also gets a regression test in the crate it's about, which fails
   without the fix.
 - This repository is public. Don't commit an input that shows an exploitable
