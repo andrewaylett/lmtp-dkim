@@ -11,9 +11,9 @@ override_dh_auto_build:
 	cargo build --release --locked --package service
 
 override_dh_auto_install:
-	install -D -m 0755 $(CARGO_TARGET_DIR)/release/lmtp-dkim debian/lmtp-dkim/usr/bin/lmtp-dkim
-	mkdir -p debian/lmtp-dkim/usr/share/doc/lmtp-dkim
-	debian/third-party-licences > debian/lmtp-dkim/usr/share/doc/lmtp-dkim/THIRD-PARTY-LICENCES
+	install -D -m 0755 $(CARGO_TARGET_DIR)/release/countersign debian/countersign/usr/bin/countersign
+	mkdir -p debian/countersign/usr/share/doc/countersign
+	debian/third-party-licences > debian/countersign/usr/share/doc/countersign/THIRD-PARTY-LICENCES
 
 # CI runs the tests before anything is released.
 override_dh_auto_test:

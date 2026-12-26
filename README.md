@@ -1,4 +1,4 @@
-# lmtp-dkim
+# countersign
 
 An async Rust service that sits in front of a mail store and a mail relay,
 adding DKIM signatures and ARC seals to email.
@@ -12,14 +12,14 @@ the mail flow:
 ### Inbound mode — validate and ARC-seal
 
 ```
-Internet MTA  ──LMTP──▶  lmtp-dkim  ──LMTP──▶  mailstore / next hop
-                              │
-                              ├─ verify all DKIM-Signature headers (RFC 6376)
-                              ├─ validate existing ARC chain (RFC 8617)
-                              ├─ check SPF for the original client (RFC 7208)
-                              ├─ collect the MTA's own results, such as DMARC
-                              ├─ add Authentication-Results header (RFC 8601)
-                              └─ ARC-seal: prepend AAR + AMS + AS headers
+Internet MTA  ──LMTP──▶  countersign  ──LMTP──▶  mailstore / next hop
+                                │
+                                ├─ verify all DKIM-Signature headers (RFC 6376)
+                                ├─ validate existing ARC chain (RFC 8617)
+                                ├─ check SPF for the original client (RFC 7208)
+                                ├─ collect the MTA's own results, such as DMARC
+                                ├─ add Authentication-Results header (RFC 8601)
+                                └─ ARC-seal: prepend AAR + AMS + AS headers
 ```
 
 Mail arriving from the Internet may have been handled by mailing list servers
@@ -39,9 +39,9 @@ this service adds, which replaces the MTA's.
 ### Outbound mode — DKIM-sign
 
 ```
-MUA / submission  ──LMTP──▶  lmtp-dkim  ──LMTP──▶  Internet relay
-                                   │
-                                   └─ DKIM-sign per sending domain (RFC 6376)
+MUA / submission  ──LMTP──▶  countersign  ──LMTP──▶  Internet relay
+                                     │
+                                     └─ DKIM-sign per sending domain (RFC 6376)
 ```
 
 Mail submitted by users is signed with the domain's DKIM private key before
@@ -79,7 +79,7 @@ service
 ## Configuration
 
 Configuration is provided as a TOML file, passed via `--config` or the
-`LMTP_DKIM_CONFIG` environment variable.
+`COUNTERSIGN_CONFIG` environment variable.
 
 ### Inbound example
 
@@ -87,7 +87,7 @@ Configuration is provided as a TOML file, passed via `--config` or the
 mode = "inbound"
 
 [listen]
-socket = "/run/lmtp-dkim/inbound.sock"
+socket = "/run/countersign/inbound.sock"
 
 [downstream]
 socket = "/run/dovecot/lmtp"
@@ -95,7 +95,7 @@ socket = "/run/dovecot/lmtp"
 [arc]
 domain      = "example.com"
 selector    = "arc2024"
-key_file    = "/etc/lmtp-dkim/arc.pem"
+key_file    = "/etc/countersign/arc.pem"
 authserv_id = "mx.example.com"
 ```
 
@@ -130,7 +130,7 @@ another server, set `dns_server = "127.0.0.1:53"` in the `[server]` section.
 mode = "outbound"
 
 [listen]
-socket = "/run/lmtp-dkim/outbound.sock"
+socket = "/run/countersign/outbound.sock"
 
 [downstream]
 host = "relay.example.com"
@@ -139,7 +139,7 @@ port = 25
 [[dkim]]
 domain   = "example.com"
 selector = "dkim2024"
-key_file = "/etc/lmtp-dkim/dkim.pem"
+key_file = "/etc/countersign/dkim.pem"
 ```
 
 A TCP downstream is taken to be an SMTP server. Add `protocol = "lmtp"` to the
@@ -218,16 +218,16 @@ Releases are published to an apt repository for Debian 12 and later on amd64:
 
 ```sh
 sudo install -d /etc/apt/keyrings
-sudo curl -fsSLo /etc/apt/keyrings/lmtp-dkim.asc https://andrewaylett.github.io/lmtp-dkim/lmtp-dkim.asc
-sudo tee /etc/apt/sources.list.d/lmtp-dkim.sources <<EOF
+sudo curl -fsSLo /etc/apt/keyrings/countersign.asc https://aylett.github.io/countersign/countersign.asc
+sudo tee /etc/apt/sources.list.d/countersign.sources <<EOF
 Types: deb
-URIs: https://andrewaylett.github.io/lmtp-dkim/
+URIs: https://aylett.github.io/countersign/
 Suites: stable
 Components: main
-Signed-By: /etc/apt/keyrings/lmtp-dkim.asc
+Signed-By: /etc/apt/keyrings/countersign.asc
 EOF
 sudo apt update
-sudo apt install lmtp-dkim
+sudo apt install countersign
 ```
 
 New releases then arrive with `apt upgrade`.
@@ -238,7 +238,7 @@ The packaging is in `debian/`. To build a package yourself on Debian, with
 ```sh
 sudo apt install build-essential debhelper python3
 dpkg-buildpackage --build=binary --unsigned-changes
-sudo apt install ../lmtp-dkim_*.deb
+sudo apt install ../countersign_*.deb
 ```
 
 Installing it starts nothing. See [README.Debian](debian/README.Debian) for how

@@ -1,19 +1,19 @@
-Source: lmtp-dkim
+Source: countersign
 Section: mail
 Priority: optional
 Maintainer: Andrew Aylett <andrew@aylett.co.uk>
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
-Homepage: https://github.com/andrewaylett/lmtp-dkim
-Vcs-Browser: https://github.com/andrewaylett/lmtp-dkim
-Vcs-Git: https://github.com/andrewaylett/lmtp-dkim.git
+Homepage: https://github.com/aylett/countersign
+Vcs-Browser: https://github.com/aylett/countersign
+Vcs-Git: https://github.com/aylett/countersign.git
 # cargo and rustc aren't listed: the compiler is the one that rustup installs
 # for rust-toolchain.toml, which is newer than Debian's.
 Build-Depends:
  debhelper-compat (= 13),
  python3,
 
-Package: lmtp-dkim
+Package: countersign
 Architecture: any
 Depends:
  ${misc:Depends},

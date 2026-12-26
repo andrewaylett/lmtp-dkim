@@ -60,7 +60,7 @@ mod smtp {
             address.port()
         );
         fs::write(dir.path().join("config.toml"), config).expect("write config");
-        let child = Command::new(env!("CARGO_BIN_EXE_lmtp-dkim"))
+        let child = Command::new(env!("CARGO_BIN_EXE_countersign"))
             .args(["--config", "config.toml"])
             .current_dir(dir.path())
             .spawn()

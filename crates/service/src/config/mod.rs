@@ -1,8 +1,8 @@
-//! Configuration schema for the `lmtp-dkim` service.
+//! Configuration schema for the `countersign` service.
 //!
 //! Configuration is loaded from a TOML file. The default path is
-//! `/etc/lmtp-dkim/config.toml`, overridden by the `--config` flag or the
-//! `LMTP_DKIM_CONFIG` environment variable.
+//! `/etc/countersign/config.toml`, overridden by the `--config` flag or the
+//! `COUNTERSIGN_CONFIG` environment variable.
 //!
 //! # Minimal inbound config
 //!
@@ -10,7 +10,7 @@
 //! mode = "inbound"
 //!
 //! [listen]
-//! socket = "/run/lmtp-dkim/inbound.sock"
+//! socket = "/run/countersign/inbound.sock"
 //!
 //! [downstream]
 //! socket = "/run/dovecot/lmtp"
@@ -18,7 +18,7 @@
 //! [arc]
 //! domain   = "example.com"
 //! selector = "arc2024"
-//! key_file = "/etc/lmtp-dkim/arc.pem"
+//! key_file = "/etc/countersign/arc.pem"
 //! authserv_id = "mx.example.com"
 //! ```
 //!
@@ -28,7 +28,7 @@
 //! mode = "outbound"
 //!
 //! [listen]
-//! socket = "/run/lmtp-dkim/outbound.sock"
+//! socket = "/run/countersign/outbound.sock"
 //!
 //! [downstream]
 //! host = "relay.example.com"
@@ -37,7 +37,7 @@
 //! [[dkim]]
 //! domain   = "example.com"
 //! selector = "dkim2024"
-//! key_file = "/etc/lmtp-dkim/dkim.pem"
+//! key_file = "/etc/countersign/dkim.pem"
 //! ```
 
 mod arc;
@@ -118,10 +118,10 @@ pub(crate) enum ListenConfig {
 impl Config {
     /// Load configuration from a TOML file.
     ///
-    /// If `path` is `None`, tries `LMTP_DKIM_CONFIG` env var, then
-    /// `/etc/lmtp-dkim/config.toml`.
+    /// If `path` is `None`, tries `COUNTERSIGN_CONFIG` env var, then
+    /// `/etc/countersign/config.toml`.
     pub(crate) fn load(path: Option<&Path>) -> anyhow::Result<Self> {
-        let default_path = PathBuf::from("/etc/lmtp-dkim/config.toml");
+        let default_path = PathBuf::from("/etc/countersign/config.toml");
         let effective_path = path.unwrap_or(&default_path);
         let raw = std::fs::read_to_string(effective_path)?;
         let config: Self = toml::from_str(&raw)?;

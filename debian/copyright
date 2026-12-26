@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: lmtp-dkim
-Source: https://github.com/andrewaylett/lmtp-dkim
+Upstream-Name: countersign
+Source: https://github.com/aylett/countersign
 
 Files: *
 Copyright: 2026 Andrew Aylett

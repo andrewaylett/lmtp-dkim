@@ -34,11 +34,11 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 sink = socketserver.ThreadingTCPServer(("127.0.0.1", 10901), Sink)
 threading.Thread(target=sink.serve_forever, daemon=True).start()
 
-key = "/etc/lmtp-dkim/smoke.pem"
+key = "/etc/countersign/smoke.pem"
 run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key)
-run("chown", "root:lmtp-dkim", key)
+run("chown", "root:countersign", key)
 run("chmod", "0640", key)
-with open("/etc/lmtp-dkim/smoke.toml", "w") as config:
+with open("/etc/countersign/smoke.toml", "w") as config:
     config.write(f"""
 mode = "outbound"
 [listen]
@@ -54,7 +54,7 @@ selector = "smoke"
 key_file = "{key}"
 """)
 
-run("systemctl", "enable", "--now", "lmtp-dkim@smoke")
+run("systemctl", "enable", "--now", "countersign@smoke")
 try:
     for attempt in range(50):
         try:
@@ -72,6 +72,6 @@ try:
         )
     assert received and received[0].startswith(b"DKIM-Signature:"), received
 finally:
-    subprocess.run(["journalctl", "--no-pager", "-u", "lmtp-dkim@smoke"])
-    run("systemctl", "disable", "--now", "lmtp-dkim@smoke")
+    subprocess.run(["journalctl", "--no-pager", "-u", "countersign@smoke"])
+    run("systemctl", "disable", "--now", "countersign@smoke")
 print("signed")

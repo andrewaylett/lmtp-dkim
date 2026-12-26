@@ -1,16 +1,16 @@
-# One instance per configuration file: lmtp-dkim@outbound reads
-# /etc/lmtp-dkim/outbound.toml.
+# One instance per configuration file: countersign@outbound reads
+# /etc/countersign/outbound.toml.
 [Unit]
 Description=DKIM signing and ARC sealing mail filter (%i)
-Documentation=man:lmtp-dkim(8)
+Documentation=man:countersign(8)
 After=network.target
 
 [Service]
-ExecStart=/usr/bin/lmtp-dkim --config /etc/lmtp-dkim/%i.toml
+ExecStart=/usr/bin/countersign --config /etc/countersign/%i.toml
 Environment=RUST_LOG=info NO_COLOR=1
-User=lmtp-dkim
-Group=lmtp-dkim
-RuntimeDirectory=lmtp-dkim/%i
+User=countersign
+Group=countersign
+RuntimeDirectory=countersign/%i
 Restart=on-failure
 
 CapabilityBoundingSet=

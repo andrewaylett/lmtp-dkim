@@ -10,7 +10,7 @@
 /debian/cargo-target
 /debian/debhelper-build-stamp
 /debian/files
-/debian/lmtp-dkim
+/debian/countersign
 /debian/*.debhelper
 /debian/*.debhelper.log
 /debian/*.substvars

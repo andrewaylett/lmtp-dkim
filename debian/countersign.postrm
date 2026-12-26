@@ -4,7 +4,7 @@ set -e
 #DEBHELPER#
 
 if [ "$1" = purge ]; then
-    rm -f /etc/systemd/system/multi-user.target.wants/lmtp-dkim@*.service
+    rm -f /etc/systemd/system/multi-user.target.wants/countersign@*.service
     # The configuration and keys are the admin's, so only remove an empty directory.
-    rmdir /etc/lmtp-dkim 2>/dev/null || true
+    rmdir /etc/countersign 2>/dev/null || true
 fi

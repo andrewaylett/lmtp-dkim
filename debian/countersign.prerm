@@ -4,5 +4,5 @@ set -e
 #DEBHELPER#
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    deb-systemd-invoke stop 'lmtp-dkim@*.service' || true
+    deb-systemd-invoke stop 'countersign@*.service' || true
 fi
