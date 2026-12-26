@@ -176,3 +176,41 @@ fn default_signed_headers() -> Vec<String> {
         "mime-version".into(),
     ]
 }
+
+#[cfg(test)]
+mod defaults {
+    use super::{Config, ListenConfig};
+
+    #[test]
+    fn what_a_minimal_config_gets() {
+        let config: Config = toml::from_str(
+            "mode = 'outbound'\n\
+             [listen]\ntype = 'unix'\nsocket = '/run/a.sock'\n\
+             [downstream]\ntype = 'unix'\nsocket = '/run/b.sock'\n\
+             [[dkim]]\ndomain = 'example.com'\nselector = 's'\nkey_file = '/k'\n",
+        )
+        .expect("minimal config");
+
+        assert!(matches!(
+            config.listen,
+            ListenConfig::UnixSocket { mode: 0o600, .. }
+        ));
+        assert_eq!(config.server.max_message_size, 52_428_800);
+        assert_eq!(
+            config.dkim[0].signed_headers,
+            [
+                "from",
+                "from",
+                "to",
+                "to",
+                "cc",
+                "subject",
+                "date",
+                "reply-to",
+                "message-id",
+                "content-type",
+                "mime-version",
+            ]
+        );
+    }
+}

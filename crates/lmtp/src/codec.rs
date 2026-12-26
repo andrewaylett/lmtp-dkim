@@ -130,7 +130,6 @@ impl Encoder<&str> for CommandCodec {
     type Error = Error;
 
     fn encode(&mut self, item: &str, dst: &mut BytesMut) -> Result<()> {
-        dst.reserve(item.len() + 2);
         dst.put(item.as_bytes());
         dst.put(&b"\r\n"[..]);
         Ok(())
@@ -240,21 +239,10 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// Remove the extra leading `.` from any line that begins with `..` (RFC 5321 §4.5.2).
 fn dot_unstuff(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
-    let mut start = 0;
-    while start < body.len() {
-        let end = find_bytes(&body[start..], b"\r\n").map_or(body.len(), |p| start + p);
-        let line = &body[start..end];
-        let line = if line.starts_with(b"..") {
-            &line[1..]
-        } else {
-            line
-        };
-        out.extend_from_slice(line);
-        if end < body.len() {
-            out.extend_from_slice(b"\r\n");
-            start = end + 2;
-        } else {
-            break;
+    for (i, &byte) in body.iter().enumerate() {
+        let starts_line = i == 0 || body[..i].ends_with(b"\r\n");
+        if !(starts_line && body[i..].starts_with(b"..")) {
+            out.push(byte);
         }
     }
     out
@@ -418,5 +406,36 @@ mod tests {
         let mut next = || codec.decode(&mut buf).expect("decode ok");
         assert_eq!(next(), Some(Data::TooLarge));
         assert_eq!(next(), Some(message(b"")));
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use bytes::BytesMut;
+    use tokio_util::codec::Decoder;
+
+    use super::{CommandCodec, DEFAULT_MAX_MESSAGE_SIZE, MAX_COMMAND_LINE, dot_unstuff};
+
+    #[test]
+    fn default_message_size_is_50_mib() {
+        assert_eq!(DEFAULT_MAX_MESSAGE_SIZE, 52_428_800);
+    }
+
+    /// RFC 5321 §4.5.3.1.4: the limit includes the CRLF.
+    #[test]
+    fn longest_command_line_is_accepted() {
+        let mut src = BytesMut::from(format!("{}\r\n", "a".repeat(MAX_COMMAND_LINE - 2)).as_str());
+        let line = CommandCodec::new().decode(&mut src).expect("within limit");
+        assert_eq!(line.map(|l| l.len()), Some(MAX_COMMAND_LINE - 2));
+    }
+
+    /// RFC 5321 §4.5.2: only a dot at the start of a CRLF-terminated line is
+    /// stuffing.
+    #[test]
+    fn unstuffs_only_at_line_starts() {
+        assert_eq!(
+            dot_unstuff(b"..a\r\n..\r\nb..c\n..d"),
+            b".a\r\n.\r\nb..c\n..d"
+        );
     }
 }

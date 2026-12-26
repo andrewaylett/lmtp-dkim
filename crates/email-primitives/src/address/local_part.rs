@@ -47,7 +47,7 @@ pub(crate) fn parse_local_part(s: &str) -> Option<LocalPart> {
     let mut input = s;
     let result = alt((address::dot_atom, address::quoted_string)).parse_next(&mut input);
     match result {
-        Ok(matched) if input.is_empty() && matched == s => Some(LocalPart(s.to_owned())),
+        Ok(_) if input.is_empty() => Some(LocalPart(s.to_owned())),
         _ => None,
     }
 }
