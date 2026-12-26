@@ -28,7 +28,9 @@ impl Path {
         } else {
             let end = input.find(' ').unwrap_or(input.len());
             let (path, rest) = input.split_at(end);
-            if path.is_empty() || path.contains(['<', '>', '"']) {
+            // It's written out in brackets, so must not escape the closing one.
+            let escapes_bracket = path.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+            if path.is_empty() || path.contains(['<', '>', '"']) || escapes_bracket {
                 return None;
             }
             (path, rest)
@@ -137,6 +139,9 @@ mod tests {
             "<a\0b@example.com>",
             "a>b",
             "a<b",
+            "\\",
+            "a@example.com\\",
+            "a@example.com\\\\\\",
             "\"a b\"@example.com",
         ] {
             assert_eq!(Path::parse(input), None, "{input:?}");
