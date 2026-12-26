@@ -1,6 +1,6 @@
 //! Listening for connections, shared by both pipelines.
 
-use std::fs::{self, Permissions};
+use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
@@ -8,6 +8,7 @@ use std::path::Path;
 use anyhow::Context;
 use lmtp::server::{Server, ServerConfig};
 use lmtp::session::MessageHandler;
+use tokio::fs;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 
 use crate::config::{ListenConfig, ServerSettings};
@@ -46,15 +47,17 @@ pub(crate) async fn serve<H: MessageHandler>(
 async fn bind_unix(socket: &Path, mode: u32) -> io::Result<UnixListener> {
     // A previous run leaves its socket behind, and binding would fail. Only
     // remove it if nothing is listening, as it might belong to another instance.
-    if fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
+    if fs::symlink_metadata(socket)
+        .await
+        .is_ok_and(|m| m.file_type().is_socket())
         && UnixStream::connect(socket)
             .await
             .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
     {
-        fs::remove_file(socket)?;
+        fs::remove_file(socket).await?;
     }
     let listener = UnixListener::bind(socket)?;
-    fs::set_permissions(socket, Permissions::from_mode(mode))?;
+    fs::set_permissions(socket, Permissions::from_mode(mode)).await?;
     Ok(listener)
 }
 
