@@ -3,7 +3,8 @@ name: Publish
 on:
   release:
     types: [published]
-  # To publish again, say after the last run failed.
+  # Rebuilds the repository from the packages already released, without building
+  # one, say after the last run failed.
   workflow_dispatch:
 
 permissions:
@@ -16,6 +17,7 @@ concurrency:
 jobs:
   package:
     name: Package
+    if: github.event_name == 'release'
     uses: $/.github/workflows/deb.yml
 
   attach:
@@ -47,8 +49,9 @@ jobs:
   pages:
     name: Publish the apt repository
     runs-on: ubuntu-latest
-    needs: [package, attach]
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.attach.result != 'failure' }}
+    needs: attach
+    # A release has to have attached its package first.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.attach.result == 'success') }}
     permissions:
       contents: read
       pages: write
