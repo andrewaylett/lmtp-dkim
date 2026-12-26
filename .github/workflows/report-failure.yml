@@ -1,0 +1,43 @@
+# A failure on main or on a schedule is easy to miss. This starts a Claude
+# scheduled task through its API trigger, so that someone looks. Call it from a
+# job that runs when the check didn't succeed.
+name: Report a failed check
+
+on:
+  workflow_call:
+    inputs:
+      summary:
+        description: What happened, in a few words. The run's URL is added.
+        type: string
+        required: true
+    secrets:
+      fire-url:
+        required: false
+      fire-token:
+        required: false
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Start the scheduled task
+      env:
+        FIRE_URL: ${{ secrets.fire-url }}
+        FIRE_TOKEN: ${{ secrets.fire-token }}
+        SUMMARY: ${{ inputs.summary }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ -z "$FIRE_URL" ] || [ -z "$FIRE_TOKEN" ]; then
+          echo "::error::Set the CI_FAILURE_FIRE_URL and CI_FAILURE_FIRE_TOKEN repository secrets"
+          exit 1
+        fi
+        jq -n --arg text "$SUMMARY: $RUN_URL" '{text: $text}' |
+          curl --fail-with-body --silent --show-error --output /dev/null \
+            --header "Authorization: Bearer $FIRE_TOKEN" \
+            --header "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            --header "anthropic-version: 2023-06-01" \
+            --header "Content-Type: application/json" \
+            --data @- "$FIRE_URL"
