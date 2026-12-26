@@ -1,5 +1,6 @@
 # Each target gets a minute on every pull request and every push to main: not
-# much at once, but it adds up. main-failures.yml watches this by its name.
+# much at once, but it adds up, because each run starts from the corpus that
+# main has built. main-failures.yml watches this by its name.
 name: Fuzz
 
 on:
@@ -93,6 +94,14 @@ jobs:
         name: fuzzers
         path: fuzzers
 
+    # Pull requests can read main's caches, but only main saves them.
+    - name: Restore corpus
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: fuzz-corpus-${{ matrix.target }}-
+
     - name: Fuzz
       env:
         TARGET: ${{ matrix.target }}
@@ -102,6 +111,25 @@ jobs:
         chmod +x "fuzzers/${TARGET}"
         mkdir -p "fuzz/corpus/${TARGET}" "fuzz/artifacts/${TARGET}"
         "fuzzers/${TARGET}" -artifact_prefix="fuzz/artifacts/${TARGET}/" -max_total_time=60 "fuzz/corpus/${TARGET}" "fuzz/seeds/${TARGET}"
+
+    # Keep only the inputs that reach something new, or it would grow for ever.
+    - name: Minimise corpus
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      env:
+        TARGET: ${{ matrix.target }}
+        ASAN_OPTIONS: detect_odr_violation=0
+      run: |
+        mkdir fuzz/minimised
+        "fuzzers/${TARGET}" -merge=1 fuzz/minimised "fuzz/corpus/${TARGET}"
+        rm -r "fuzz/corpus/${TARGET}"
+        mv fuzz/minimised "fuzz/corpus/${TARGET}"
+
+    - name: Save corpus
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: failure()
