@@ -65,6 +65,7 @@ anyhow = "1"
 
 # Tests
 tempfile = "3"
+proptest = "1"
 
 [workspace.lints.rust]
 dead_code       = "deny"

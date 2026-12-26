@@ -19,6 +19,7 @@ hickory-resolver  = { workspace = true }
 once_cell         = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tokio             = { workspace = true, features = ["test-util"] }
 
 [lints]

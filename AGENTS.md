@@ -173,6 +173,12 @@ function, with a comment citing the RFC section that mandates it. Examples:
 - `test_domain_case_insensitive` → RFC 5321 §2.3.5
 - `test_lmtp_helo_rejected` → RFC 2033 §4.1
 
+### Property tests
+
+Each crate's properties are in its `tests/properties.rs`, and run with the rest
+of the tests. A failure writes the case to a `proptest-regressions` file beside
+it: commit that with the fix, so the case is always tried again.
+
 ### Integration tests (in `crates/*/tests/` or `tests/` at workspace root)
 
 Integration tests verify each stated RFC requirement as a named test that
