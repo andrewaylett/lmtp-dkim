@@ -271,7 +271,8 @@ trait StripPrefixCi {
 
 impl StripPrefixCi for str {
     fn strip_prefix_ci(&self, prefix: &str) -> Option<&str> {
-        (self.len() >= prefix.len() && self[..prefix.len()].eq_ignore_ascii_case(prefix))
+        let head = self.get(..prefix.len())?;
+        head.eq_ignore_ascii_case(prefix)
             .then(|| &self[prefix.len()..])
     }
 }
@@ -333,6 +334,19 @@ mod tests {
     use crate::Error;
 
     /// RFC 2033 §4.1: LHLO identifies the client.
+    /// A character that straddles the end of the keyword is a syntax error, not
+    /// a panic.
+    #[test]
+    fn non_ascii_in_place_of_the_path_keyword() {
+        for line in [
+            "MAIL FROM\u{e9}",
+            "MAIL FR\u{20ac}:<>",
+            "RCPT TO\u{e9}<a@b>",
+        ] {
+            Command::parse(line).expect_err("bad keyword");
+        }
+    }
+
     #[test]
     fn parse_lhlo() {
         let cmd = Command::parse("LHLO example.com").expect("valid LHLO");
