@@ -1,3 +1,5 @@
+# Seeds are inputs, so must stay byte for byte.
+exclude: ^fuzz/seeds/
 default_install_hook_types:
 - pre-commit
 - pre-merge-commit

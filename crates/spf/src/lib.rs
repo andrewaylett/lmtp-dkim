@@ -28,6 +28,8 @@
 //! [RFC 7208]: https://www.rfc-editor.org/rfc/rfc7208
 
 pub mod dns;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod macros;
 mod record;
 pub mod verify;

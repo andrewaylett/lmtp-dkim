@@ -1,0 +1,2 @@
+# Only compiled for fuzzing, so no test can see a change to it.
+exclude_globs = ["crates/spf/src/fuzz.rs"]

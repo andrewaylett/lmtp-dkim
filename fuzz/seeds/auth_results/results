@@ -1,0 +1,2 @@
+mx.example.org 1; dkim=pass (good) header.d=example.com;
+	spf=fail reason="no" smtp.mailfrom=a@example.com

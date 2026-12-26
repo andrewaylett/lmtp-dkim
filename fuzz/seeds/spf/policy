@@ -1,0 +1,1 @@
+v=spf1 a mx/24//64 ptr ip4:192.0.2.0/24 ip6:2001:db8::/32 include:%{ir}.%{v}._spf.%{d2} exists:%{l1r-}.x.example redirect=_spf.example.com exp=e.%{d} -all

@@ -1,0 +1,5 @@
+LHLO client.example
+XFORWARD NAME=host.example ADDR=IPv6:2001:db8::1 HELO=a+2Bb
+MAIL FROM:<a@example.com> SIZE=1 BODY=8BITMIME
+RCPT TO:<"b c"@example.com> NOTIFY=NEVER
+DATA

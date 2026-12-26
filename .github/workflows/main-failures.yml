@@ -8,6 +8,7 @@ on:
     workflows:
     - Rust CI
     - Debian package
+    - Fuzz
     types:
     - completed
     branches:

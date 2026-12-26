@@ -1,5 +1,6 @@
 [alias]
 bin = ["run", "--package", "cargo-bin", "--"]
 binstall = ["bin", "cargo-binstall"]
+fuzz = ["bin", "cargo-fuzz"]
 mutants = ["bin", "cargo-mutants"]
 nextest = ["bin", "cargo-nextest"]
