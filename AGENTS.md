@@ -238,6 +238,9 @@ The pre-commit configuration runs:
 Run `pre-commit run --all-files` to check everything locally. GitHub Actions
 workflows are linted by `arbitre`, in a CI job of its own rather than a hook.
 
+A workflow with a required check has to run on `merge_group` too, or the merge
+queue waits for a check that never reports.
+
 ## Dependency update policy
 
 Renovate is configured to auto-merge minor, patch, and digest updates.
