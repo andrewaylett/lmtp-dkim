@@ -4,10 +4,16 @@ env:
   CARGO_TERM_COLOR: always
 
 on:
-  push:
-    branches:
-    - main
   pull_request:
+  # The full run takes a while, so it runs weekly rather than on every push.
+  schedule:
+  - cron: "37 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      test-notification:
+        description: Send the failure notification without running any mutants
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -16,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.test-notification
     steps:
     - name: Check out
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -42,6 +48,17 @@ jobs:
       with:
         name: mutants-out
         path: mutants.out
+
+  notify-failure:
+    needs: cargo-mutants
+    if: always() && github.event_name != 'pull_request' && (inputs.test-notification || needs.cargo-mutants.result != 'success')
+    permissions: {}
+    uses: $/.github/workflows/report-failure.yml
+    with:
+      summary: ${{ inputs.test-notification && 'Test notification' || 'cargo-mutants failed' }}
+    secrets:
+      fire-url: ${{ secrets.CI_FAILURE_FIRE_URL }}
+      fire-token: ${{ secrets.CI_FAILURE_FIRE_TOKEN }}
 
   incremental-mutants:
     runs-on: ubuntu-latest
