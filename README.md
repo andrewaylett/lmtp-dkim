@@ -236,7 +236,7 @@ The packaging is in `debian/`. To build a package yourself on Debian, with
 [rustup](https://rustup.rs) installed:
 
 ```sh
-sudo apt install build-essential debhelper
+sudo apt install build-essential debhelper python3
 dpkg-buildpackage --build=binary --unsigned-changes
 sudo apt install ../lmtp-dkim_*.deb
 ```
