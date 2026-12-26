@@ -75,6 +75,11 @@ jobs:
             gh release download "$tag" --pattern '*.deb' --dir packages
           done
 
+    - name: Install apt-ftparchive
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes apt-utils
+
     - name: Build the repository
       env:
         APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
@@ -92,3 +97,25 @@ jobs:
     - name: Deploy
       id: deploy
       uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  # The published repository, used as the README says to.
+  verify:
+    name: Install from the published repository
+    runs-on: ubuntu-latest
+    needs: pages
+    if: ${{ !cancelled() && needs.pages.result == 'success' }}
+    container: debian:bookworm
+    timeout-minutes: 10
+
+    steps:
+    - name: Add the repository and install
+      run: |
+        apt-get update
+        apt-get install --yes ca-certificates curl
+        install -d /etc/apt/keyrings
+        curl -fsSLo /etc/apt/keyrings/lmtp-dkim.asc https://andrewaylett.github.io/lmtp-dkim/lmtp-dkim.asc
+        printf '%s\n' 'Types: deb' 'URIs: https://andrewaylett.github.io/lmtp-dkim/' 'Suites: stable' \
+          'Components: main' 'Signed-By: /etc/apt/keyrings/lmtp-dkim.asc' > /etc/apt/sources.list.d/lmtp-dkim.sources
+        apt-get update --error-on=any
+        apt-get install --yes lmtp-dkim
+        lmtp-dkim --help
