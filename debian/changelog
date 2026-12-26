@@ -1,0 +1,5 @@
+lmtp-dkim (0.1.0) unstable; urgency=medium
+
+  * First package.
+
+ -- Andrew Aylett <andrew@aylett.co.uk>  Sat, 26 Dec 2026 10:00:00 +0000

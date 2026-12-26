@@ -26,6 +26,8 @@ crates/
   spf/                          SPF evaluation (RFC 7208)
   service/                      binary: inbound and outbound pipelines
 .github/workflows/ci.yml        CI: lint, test, build
+.github/workflows/deb.yml       CI: build and test the Debian package
+debian/                         Debian packaging
 .pre-commit-config.yaml         pre-commit hooks
 renovate.json                   Renovate dependency update config
 ```
@@ -214,6 +216,11 @@ mod rfc6376 {
   the algorithm or RFC section, not just say "implement this".
 - Keep types close to the RFC vocabulary. If the RFC names a concept, use
   that name.
+
+## Releasing
+
+`debian/changelog` holds the version that apt compares. A release needs a new
+entry there, with the same version as `Cargo.toml`, which CI checks.
 
 ## Pre-commit hooks
 

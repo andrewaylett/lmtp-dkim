@@ -1,0 +1,30 @@
+.TH LMTP-DKIM 8 "2026-12-26" "lmtp-dkim" "System Manager's Manual"
+.SH NAME
+lmtp\-dkim \- DKIM signing and ARC sealing mail filter
+.SH SYNOPSIS
+.B lmtp\-dkim
+.RB [ \-c
+.IR file ]
+.SH DESCRIPTION
+Accepts mail by LMTP or SMTP, signs or checks it, and passes it on.
+It is normally run as
+.BI lmtp\-dkim@ name .service .
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " " \fIfile\fR
+The configuration file.
+.SH ENVIRONMENT
+.TP
+.B LMTP_DKIM_CONFIG
+The configuration file, if
+.B \-\-config
+isn't given.
+.TP
+.B RUST_LOG
+What to log.
+.SH FILES
+.TP
+.I /etc/lmtp\-dkim/config.toml
+The configuration file, if neither of the above is given.
+.SH SEE ALSO
+.I /usr/share/doc/lmtp\-dkim/

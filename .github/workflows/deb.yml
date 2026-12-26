@@ -1,0 +1,123 @@
+name: Debian package
+
+on:
+  push:
+    branches:
+    - "main"
+    - "renovate/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build package
+    runs-on: ubuntu-latest
+    # The oldest release that we support, so that the binary runs on it and on later ones.
+    container: debian:bookworm
+    timeout-minutes: 20
+    env:
+      # debhelper changes HOME, so rustup needs telling where its toolchains are.
+      RUSTUP_HOME: /usr/local/rustup
+
+    steps:
+    - name: Install build tools
+      run: |
+        apt-get update
+        apt-get install --yes --no-install-recommends build-essential ca-certificates curl debhelper lintian
+
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Rust (stable)
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+    - name: Check that the versions match
+      run: |
+        package=$(dpkg-parsechangelog --show-field Version)
+        crate=$(cargo metadata --no-deps --format-version 1 | grep -o '"name":"service","version":"[^"]*"' | cut -d '"' -f 8)
+        echo "package $package, crate $crate"
+        test "$package" = "$crate"
+
+    - name: Build the package
+      run: |
+        dpkg-buildpackage --build=binary --unsigned-changes --unsigned-source
+        lintian --fail-on error,warning --suppress-tags debug-file-with-no-debug-symbols ../*.changes
+        mkdir out
+        cp ../*.deb out/
+
+    - name: Upload the package
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: deb
+        path: out/*.deb
+        if-no-files-found: error
+
+  install:
+    name: Install on ${{ matrix.release }}
+    runs-on: ubuntu-latest
+    needs: build
+    strategy:
+      matrix:
+        release: [bookworm, trixie]
+    container: debian:${{ matrix.release }}
+    timeout-minutes: 10
+
+    steps:
+    - name: Download the package
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: deb
+
+    - name: Install it
+      run: |
+        apt-get update
+        apt-get install --yes ./lmtp-dkim_*.deb
+        lmtp-dkim --help
+
+  service:
+    name: Run under systemd
+    # Containers don't run systemd, so this uses the runner itself.
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+
+    steps:
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Download the package
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: deb
+        path: out
+
+    - name: Install and sign a message
+      run: |
+        sudo apt-get install --yes ./out/lmtp-dkim_*.deb
+        sudo debian/tests/smoke
+
+    - name: Upgrade while running
+      run: |
+        sudo systemctl enable --now lmtp-dkim@smoke
+        before=$(systemctl show --property MainPID --value lmtp-dkim@smoke)
+        dpkg-deb --raw-extract out/lmtp-dkim_*.deb newer
+        sed -i 's/^Version: .*/&+upgrade/' newer/DEBIAN/control
+        dpkg-deb --root-owner-group --build newer newer.deb
+        sudo apt-get install --yes ./newer.deb
+        after=$(systemctl show --property MainPID --value lmtp-dkim@smoke)
+        echo "process $before -> $after"
+        test "$before" != "$after"
+        systemctl is-active lmtp-dkim@smoke
+        sudo test -f /etc/lmtp-dkim/smoke.toml
+
+    - name: Remove and purge
+      run: |
+        sudo apt-get purge --yes lmtp-dkim
+        if systemctl is-active lmtp-dkim@smoke; then exit 1; fi
+        sudo test -f /etc/lmtp-dkim/smoke.pem

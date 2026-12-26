@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Start an instance of the installed service and sign a message with it."""
+
+import smtplib
+import socketserver
+import subprocess
+import threading
+import time
+
+received = []
+
+
+class Sink(socketserver.StreamRequestHandler):
+    """Just enough of an SMTP server to take what the service passes on."""
+
+    def handle(self):
+        self.reply("220 sink")
+        for line in self.rfile:
+            command = line[:4].upper()
+            if command == b"DATA":
+                self.reply("354 go on")
+                received.append(b"".join(iter(self.rfile.readline, b".\r\n")))
+            self.reply("221 bye" if command == b"QUIT" else "250 ok")
+
+    def reply(self, line):
+        self.wfile.write(line.encode() + b"\r\n")
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+sink = socketserver.ThreadingTCPServer(("127.0.0.1", 10901), Sink)
+threading.Thread(target=sink.serve_forever, daemon=True).start()
+
+key = "/etc/lmtp-dkim/smoke.pem"
+run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key)
+run("chown", "root:lmtp-dkim", key)
+run("chmod", "0640", key)
+with open("/etc/lmtp-dkim/smoke.toml", "w") as config:
+    config.write(f"""
+mode = "outbound"
+[listen]
+host = "127.0.0.1"
+port = 10900
+protocol = "smtp"
+[downstream]
+host = "127.0.0.1"
+port = 10901
+[[dkim]]
+domain = "example.com"
+selector = "smoke"
+key_file = "{key}"
+""")
+
+run("systemctl", "enable", "--now", "lmtp-dkim@smoke")
+try:
+    for attempt in range(50):
+        try:
+            client = smtplib.SMTP("127.0.0.1", 10900, timeout=10)
+            break
+        except ConnectionRefusedError:
+            time.sleep(0.1)
+    else:
+        raise SystemExit("the service isn't listening")
+    with client:
+        client.sendmail(
+            "a@example.com",
+            ["b@example.net"],
+            "From: a@example.com\r\nSubject: smoke\r\n\r\nHello.\r\n",
+        )
+    assert received and received[0].startswith(b"DKIM-Signature:"), received
+finally:
+    subprocess.run(["journalctl", "--no-pager", "-u", "lmtp-dkim@smoke"])
+    run("systemctl", "disable", "--now", "lmtp-dkim@smoke")
+print("signed")

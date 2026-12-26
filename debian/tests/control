@@ -1,0 +1,3 @@
+Tests: smoke
+Depends: @, openssl, python3, systemd
+Restrictions: needs-root, isolation-machine

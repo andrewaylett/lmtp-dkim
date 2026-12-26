@@ -212,6 +212,21 @@ v=DKIM1; k=rsa; p=<base64-encoded-public-key>
 cargo build --workspace
 ```
 
+## Debian package
+
+The packaging is in `debian/`. CI builds a package for Debian 12 and later on
+amd64, and attaches it to each run as the `deb` artifact. To build one yourself
+on Debian, with [rustup](https://rustup.rs) installed:
+
+```sh
+sudo apt install build-essential debhelper
+dpkg-buildpackage --build=binary --unsigned-changes
+sudo apt install ../lmtp-dkim_*.deb
+```
+
+Installing it starts nothing. See [README.Debian](debian/README.Debian) for how
+to configure and start the service.
+
 ## Running tests
 
 ```sh

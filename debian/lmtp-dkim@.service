@@ -1,0 +1,35 @@
+# One instance per configuration file: lmtp-dkim@outbound reads
+# /etc/lmtp-dkim/outbound.toml.
+[Unit]
+Description=DKIM signing and ARC sealing mail filter (%i)
+Documentation=man:lmtp-dkim(8)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/lmtp-dkim --config /etc/lmtp-dkim/%i.toml
+Environment=RUST_LOG=info NO_COLOR=1
+User=lmtp-dkim
+Group=lmtp-dkim
+RuntimeDirectory=lmtp-dkim/%i
+Restart=on-failure
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Check and ARC-seal incoming mail. Copy to /etc/lmtp-dkim/inbound.toml, then
+# run `systemctl enable --now lmtp-dkim@inbound`.
+mode = "inbound"
+
+[listen]
+host = "127.0.0.1"
+port = 10022
+protocol = "smtp"
+
+[downstream]
+host = "127.0.0.1"
+port = 10023
+
+[arc]
+domain = "example.com"
+selector = "arc2026"
+key_file = "/etc/lmtp-dkim/arc.pem"
+authserv_id = "mx.example.com"

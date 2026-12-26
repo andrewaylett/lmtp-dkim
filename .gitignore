@@ -5,3 +5,12 @@
 .*.swp
 *~
 .bin
+
+/debian/.debhelper
+/debian/cargo-target
+/debian/debhelper-build-stamp
+/debian/files
+/debian/lmtp-dkim
+/debian/*.debhelper
+/debian/*.debhelper.log
+/debian/*.substvars

@@ -1,0 +1,17 @@
+# Sign mail as a Postfix content filter. Copy to /etc/lmtp-dkim/outbound.toml,
+# then run `systemctl enable --now lmtp-dkim@outbound`.
+mode = "outbound"
+
+[listen]
+host = "127.0.0.1"
+port = 10026
+protocol = "smtp"
+
+[downstream]
+host = "127.0.0.1"
+port = 10027
+
+[[dkim]]
+domain = "example.com"
+selector = "dkim2026"
+key_file = "/etc/lmtp-dkim/dkim.pem"
