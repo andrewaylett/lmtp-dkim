@@ -54,8 +54,6 @@ jobs:
     if: always() && github.event_name != 'pull_request' && (inputs.test-notification || needs.cargo-mutants.result != 'success')
     permissions: {}
     uses: $/.github/workflows/report-failure.yml
-    with:
-      summary: ${{ inputs.test-notification && 'Test notification' || 'cargo-mutants failed' }}
     secrets:
       fire-url: ${{ secrets.CI_FAILURE_FIRE_URL }}
       fire-token: ${{ secrets.CI_FAILURE_FIRE_TOKEN }}
