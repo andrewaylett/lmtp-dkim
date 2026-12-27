@@ -205,12 +205,18 @@ impl DkimDnsRecord {
     }
 }
 
+#[cfg(fuzzing)]
+mod fuzz;
+
 /// Wraps a `hickory-resolver` for async DKIM public key lookups.
 ///
 /// A single [`DkimResolver`] instance should be shared across the service
 /// (e.g. via `Arc`) to benefit from the internal DNS cache.
 pub struct DkimResolver {
     inner: TokioResolver,
+    /// Answers to give instead of asking DNS.
+    #[cfg(fuzzing)]
+    canned: Option<fuzz::Records>,
 }
 
 impl DkimResolver {
@@ -225,7 +231,11 @@ impl DkimResolver {
             .map_err(|e| Error::DnsTempError(e.to_string()))?
             .build()
             .map_err(|e| Error::DnsTempError(e.to_string()))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            #[cfg(fuzzing)]
+            canned: None,
+        })
     }
 
     /// Construct a new resolver that uses only the DNS server at `address`.
@@ -245,7 +255,11 @@ impl DkimResolver {
         let inner = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
             .build()
             .map_err(|e| Error::DnsTempError(e.to_string()))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            #[cfg(fuzzing)]
+            canned: None,
+        })
     }
 
     /// Look up the DKIM key record for `<selector>._domainkey.<domain>`.
@@ -266,6 +280,10 @@ impl DkimResolver {
         // Fully qualified, or the system's search domains could supply a key.
         let query_name = Name::from_ascii(domain.dkim_txt_name(selector) + ".")
             .map_err(|e| Error::DnsPermError(format!("invalid selector: {e}")))?;
+        #[cfg(fuzzing)]
+        if let Some(records) = self.canned {
+            return fuzz::answer(records, &query_name);
+        }
         let lookup = self.inner.txt_lookup(query_name).await.map_err(|e| {
             let msg = e.to_string();
             if matches!(e, NetError::Dns(DnsError::NoRecordsFound(_))) {

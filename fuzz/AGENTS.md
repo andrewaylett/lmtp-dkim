@@ -10,7 +10,9 @@
 | `message`      | messages, which must be written out as they were read |
 | `session`      | a client's side of a whole LMTP or SMTP session       |
 | `spf`          | SPF policies and their macros                         |
+| `tamper`       | edits to a message that we signed and sealed          |
 | `tags`         | tag lists: DKIM signatures, ARC seals and key records |
+| `verify`       | a stranger's message, verified and sealed             |
 
 The crate is outside the workspace and needs nightly: use the one that
 `.github/workflows/fuzz.yml` names.
