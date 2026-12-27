@@ -27,6 +27,7 @@ crates/
   service/                      binary: inbound and outbound pipelines
 .github/workflows/ci.yml        CI: lint, test, build
 .github/workflows/fuzz.yml      CI: fuzzing
+sonar-project.properties        SonarQube Cloud analysis, run with coverage by CI
 fuzz/                           fuzz targets: see fuzz/AGENTS.md
 .github/workflows/deb.yml       CI: build and test the Debian package
 debian/                         Debian packaging

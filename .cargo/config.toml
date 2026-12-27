@@ -2,5 +2,6 @@
 bin = ["run", "--package", "cargo-bin", "--"]
 binstall = ["bin", "cargo-binstall"]
 fuzz = ["bin", "cargo-fuzz"]
+llvm-cov = ["bin", "cargo-llvm-cov"]
 mutants = ["bin", "cargo-mutants"]
 nextest = ["bin", "cargo-nextest"]
