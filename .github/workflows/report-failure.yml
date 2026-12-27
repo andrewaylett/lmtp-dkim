@@ -1,18 +1,13 @@
 # A failure on main or on a schedule is easy to miss. This starts a Claude
 # scheduled task through its API trigger, so that someone looks. Call it from a
 # job that runs when the check didn't succeed.
+#
+# The call carries no text: a scheduled task that Claude made refuses any. The
+# task finds the failed run for itself.
 name: Report a failed check
 
 on:
   workflow_call:
-    inputs:
-      summary:
-        description: What happened, in a few words. The run's URL is added.
-        type: string
-        required: true
-      run-url:
-        description: The run that failed, if it isn't the one calling this.
-        type: string
     secrets:
       fire-url:
         required: false
@@ -30,8 +25,6 @@ jobs:
       env:
         FIRE_URL: ${{ secrets.fire-url }}
         FIRE_TOKEN: ${{ secrets.fire-token }}
-        SUMMARY: ${{ inputs.summary }}
-        RUN_URL: ${{ inputs.run-url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
       run: |
         if [ -z "$FIRE_URL" ] || [ -z "$FIRE_TOKEN" ]; then
           echo "::error::Set the CI_FAILURE_FIRE_URL and CI_FAILURE_FIRE_TOKEN repository secrets"
@@ -40,13 +33,11 @@ jobs:
         # A success names the session it started, which needn't be in a public
         # log. A refusal says why, which is the only clue to what's wrong.
         response="$RUNNER_TEMP/response"
-        if ! jq -n --arg text "$SUMMARY: $RUN_URL" '{text: $text}' |
-          curl --fail-with-body --silent --show-error --output "$response" \
+        if ! curl --fail-with-body --silent --show-error --output "$response" \
             --header "Authorization: Bearer $FIRE_TOKEN" \
             --header "anthropic-beta: experimental-cc-routine-2026-04-01" \
             --header "anthropic-version: 2023-06-01" \
-            --header "Content-Type: application/json" \
-            --data @- "$FIRE_URL"; then
+            --request POST "$FIRE_URL"; then
           cat "$response" || true
           exit 1
         fi
