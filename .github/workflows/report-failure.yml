@@ -37,10 +37,16 @@ jobs:
           echo "::error::Set the CI_FAILURE_FIRE_URL and CI_FAILURE_FIRE_TOKEN repository secrets"
           exit 1
         fi
-        jq -n --arg text "$SUMMARY: $RUN_URL" '{text: $text}' |
-          curl --fail-with-body --silent --show-error --output /dev/null \
+        # A success names the session it started, which needn't be in a public
+        # log. A refusal says why, which is the only clue to what's wrong.
+        response="$RUNNER_TEMP/response"
+        if ! jq -n --arg text "$SUMMARY: $RUN_URL" '{text: $text}' |
+          curl --fail-with-body --silent --show-error --output "$response" \
             --header "Authorization: Bearer $FIRE_TOKEN" \
             --header "anthropic-beta: experimental-cc-routine-2026-04-01" \
             --header "anthropic-version: 2023-06-01" \
             --header "Content-Type: application/json" \
-            --data @- "$FIRE_URL"
+            --data @- "$FIRE_URL"; then
+          cat "$response" || true
+          exit 1
+        fi
