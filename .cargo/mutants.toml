@@ -1,2 +1,2 @@
 # Only compiled for fuzzing, so no test can see a change to it.
-exclude_globs = ["crates/spf/src/fuzz.rs"]
+exclude_globs = ["crates/lmtp/src/fuzz.rs", "crates/spf/src/fuzz.rs"]
