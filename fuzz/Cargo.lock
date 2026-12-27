@@ -130,6 +130,7 @@ dependencies = [
  "libfuzzer-sys",
  "lmtp",
  "spf",
+ "tokio",
  "tokio-util",
 ]
 

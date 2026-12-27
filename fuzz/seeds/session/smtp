@@ -1,0 +1,9 @@
+AEHLO client.example
+MAIL FROM:<a@example.com>
+RCPT TO:<b@example.com>
+DATA
+Subject: x
+
+..dot
+.
+QUIT

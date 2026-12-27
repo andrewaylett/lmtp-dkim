@@ -16,6 +16,7 @@ email-primitives = { path = "../crates/email-primitives" }
 libfuzzer-sys = "0.4"
 lmtp = { path = "../crates/lmtp" }
 spf = { path = "../crates/spf" }
+tokio = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 
 [[bin]]
@@ -56,6 +57,13 @@ bench = false
 [[bin]]
 name = "message"
 path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
 test = false
 doc = false
 bench = false

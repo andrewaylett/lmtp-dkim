@@ -48,7 +48,10 @@ use crate::{Error, Protocol, Reply, Result};
 /// How long to wait after failing to accept a connection.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
-trait ReadWriteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
+pub(crate) trait ReadWriteStream:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
+{
+}
 impl<S> ReadWriteStream for S where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
 {
@@ -156,7 +159,7 @@ impl<H: MessageHandler> Server<H> {
     ///
     /// `S` must implement both `AsyncRead` and `AsyncWrite` (satisfied by
     /// `TcpStream` and `UnixStream`).
-    async fn run_session<S: ReadWriteStream>(
+    pub(crate) async fn run_session<S: ReadWriteStream>(
         config: Arc<ServerConfig>,
         handler: H,
         stream: S,

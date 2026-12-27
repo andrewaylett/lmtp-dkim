@@ -8,6 +8,7 @@
 | `command`      | SMTP and LMTP command lines, `XFORWARD` included      |
 | `data`         | what follows `DATA`, however the network splits it    |
 | `message`      | messages, which must be written out as they were read |
+| `session`      | a client's side of a whole LMTP or SMTP session       |
 | `spf`          | SPF policies and their macros                         |
 | `tags`         | tag lists: DKIM signatures, ARC seals and key records |
 

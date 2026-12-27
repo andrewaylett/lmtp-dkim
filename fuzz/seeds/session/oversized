@@ -1,0 +1,9 @@
+(LHLO c
+MAIL FROM:<>
+RCPT TO:<a@b.example>
+DATA
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+.
+NOOP

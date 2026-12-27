@@ -75,6 +75,8 @@
 pub mod client;
 pub mod codec;
 pub mod command;
+#[cfg(fuzzing)]
+pub mod fuzz;
 pub mod path;
 pub mod response;
 pub mod server;
