@@ -10,13 +10,14 @@ cargo-fuzz = true
 
 [dependencies]
 arc = { path = "../crates/arc" }
+base64 = "0.22"
 bytes = "1"
 dkim = { path = "../crates/dkim" }
 email-primitives = { path = "../crates/email-primitives" }
 libfuzzer-sys = "0.4"
 lmtp = { path = "../crates/lmtp" }
 spf = { path = "../crates/spf" }
-tokio = "1"
+tokio = { version = "1", features = ["rt", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 
 [[bin]]
@@ -76,8 +77,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tamper"
+path = "fuzz_targets/tamper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tags"
 path = "fuzz_targets/tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
 test = false
 doc = false
 bench = false
