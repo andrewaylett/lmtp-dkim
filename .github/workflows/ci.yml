@@ -106,3 +106,49 @@ jobs:
     - uses: jdx/arbitre@5af0583c9b2d2fa84da88c0fa459e941abdee12b # v3.2.0
       with:
         profile: correctness
+
+  sonar:
+    name: SonarQube Cloud
+    runs-on: ubuntu-latest
+    needs: [fmt, clippy]
+    # Secretless analysis needs an OIDC token, which pull requests from forks don't get.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+    - name: Check out
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        # The analysis uses blame to tell new code from old.
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Set up Rust (stable)
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+    # Added here, not by the action, as rust-toolchain.toml picks the toolchain.
+    - name: Add LLVM tools
+      run: rustup component add llvm-tools-preview
+
+    - name: Cache build artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+    # Anonymous requests to GitHub's API are often refused, as runners share addresses.
+    - name: Install coverage tools
+      run: |
+        cargo llvm-cov --version
+        cargo nextest --version
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
+    - name: Test with coverage
+      run: cargo llvm-cov nextest --workspace --profile ci --lcov --output-path target/lcov.info
+
+    - name: Authenticate with SonarQube Cloud
+      uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+
+    - name: Analyse
+      uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
